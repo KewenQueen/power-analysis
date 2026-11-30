@@ -156,12 +156,26 @@
   function defaultBattery() {
     return {
       capTyp: '', capMin: '', wh: '', voltage: '',
+      energyAuto: true,
       dischargeRatio: '',
       // 电池可放电容量查询表：温度 × 放电倍率 × 截止电压矩阵（新项目为空表，示例项目由 seed 填充）
       dischargeMatrix: { voltages: DEFAULT_CUTOFF_VOLTAGES.slice(), rows: [] },
       // 兼容旧版本：单条「电压 - 容量点」曲线，仅作迁移来源
       dischargeTable: [],
     };
+  }
+
+  // v66：额定能量 Wh = 额定电压 V × 额定容量(Min) mAh ÷ 1000；任一为空则返回 null
+  function batteryEnergyWh(battery) {
+    const v = num(battery && battery.voltage);
+    const mAh = num(battery && battery.capMin);
+    if (v === null || mAh === null) return null;
+    return v * mAh / 1000;
+  }
+  // 保留 3 位小数（0.536 Wh），同时作为落库值，避免显示与导出不一致
+  function energyText(value) {
+    if (value === null || value === undefined || !Number.isFinite(value)) return '';
+    return String(Math.round(value * 1000) / 1000);
   }
 
   // 模型单元格默认公式：时长为 0 时直接得 0，避免缺电流场景把 #REF! 传播给 Total / DOU
@@ -437,7 +451,7 @@
       // 项目配置：关机电压 / 低电量门限（与电池参数解耦）
       config: { shutdownVoltage: '3.4', lowThreshold: '0.02' },
       battery: Object.assign(defaultBattery(), {
-        capTyp: 246, capMin: 240, wh: 0.95, voltage: 3.87,
+        capTyp: 246, capMin: 240, wh: 0.929, voltage: 3.87,
         dischargeRatio: 0.95,
         dischargeMatrix: sampleDischargeMatrix(),
       }),
@@ -498,6 +512,12 @@
         if (!row.id) { row.id = uid('dt'); changed = true; }
         if (!row.mah || typeof row.mah !== 'object') { row.mah = {}; changed = true; }
       });
+      // v66：额定能量改为自动计算（额定电压 × 额定容量 Min ÷ 1000），老的手填值一次性改写为口径值
+      if (b.energyAuto !== true) {
+        b.wh = energyText(batteryEnergyWh(b));
+        b.energyAuto = true;
+        changed = true;
+      }
       if (!Array.isArray(project.scenarioFields)) { project.scenarioFields = []; changed = true; }
       (project.scenarios || []).forEach((scenario) => {
         if (!('standard' in scenario)) { scenario.standard = ''; changed = true; }
@@ -1199,14 +1219,14 @@
     const available = capTyp === null ? { type: ET.VALUE } : capTyp * ratio;
     const derated = capTyp === null ? { type: ET.VALUE } : capTyp * ratio * (1 - threshold);
     return {
-      'Typ': need(capTyp), 'Typ容量': need(capTyp), '电池容量': need(capTyp),
-      'Min': need(capMin), 'Min容量': need(capMin),
+      'Typ': need(capTyp), 'Typ容量': need(capTyp), '电池容量': need(capTyp), '典型容量': need(capTyp),
+      'Min': need(capMin), 'Min容量': need(capMin), '额定容量': need(capMin),
       '比例': ratio, '可放电比例': ratio, '可放电容量比例': ratio,
       '门限': threshold, '低电量门限': threshold,
       '可用容量': available, '可用电量': available,
       '折减容量': derated,
       '关机电压': need(num(cfg.shutdownVoltage)),
-      'Wh': need(num(b.wh)), '电压': need(num(b.voltage)),
+      'Wh': need(num(b.wh)), '额定能量': need(num(b.wh)), '能量': need(num(b.wh)), '电压': need(num(b.voltage)), '额定电压': need(num(b.voltage)),
     };
   }
 
@@ -1519,7 +1539,7 @@
   window.ES_ENDURANCE = {
     STORAGE_KEY, CHART_COLORS, chartInstances, destroyCharts,
     uid, escapeHtml, num, fmt, todayStr, debounce,
-    store, defaultBattery, latestRecord, scenarioCurrent,
+    store, defaultBattery, batteryEnergyWh, energyText, latestRecord, scenarioCurrent,
     computeModeStats, computeModelStats, evaluateModel, evaluateSingleLife,
     sortDischargeTable, lookupDischargeCapacity, deriveDischargeRatio,
     DEFAULT_CUTOFF_VOLTAGES, roundVoltage, fmtVoltage, matrixVoltages, matrixBaseVoltage, matrixCells, matrixCellValue,
@@ -1769,7 +1789,7 @@
   const E = window.ES_ENDURANCE;
   const {
     escapeHtml, uid, num, fmt, debounce,
-    projectConfig, defaultProjectConfig, roundVoltage, fmtVoltage, matrixVoltages, matrixCells, matrixCellValue, matrixSetCell,
+    projectConfig, defaultProjectConfig, batteryEnergyWh, energyText, roundVoltage, fmtVoltage, matrixVoltages, matrixCells, matrixCellValue, matrixSetCell,
     dischargeCurve, DEFAULT_CUTOFF_VOLTAGES,
   } = E;
 
@@ -1942,11 +1962,12 @@
   }
 
   // ---------- 电池参数 ----------
+  // v66：Typ / Min 改名「典型容量 / 额定容量」；额定能量（Wh）改为只读自动计算 = 额定电压 × 额定容量(Min)
   const BATTERY_FIELDS = [
-    { key: 'capTyp', label: '电池容量 mAh（Typ）', placeholder: '示例：246' },
-    { key: 'capMin', label: '电池容量 Min（mAh）', placeholder: '示例：240' },
-    { key: 'wh', label: '额定容量 Wh', placeholder: '示例：0.95' },
+    { key: 'capTyp', label: '典型容量mAh（Typ）', placeholder: '示例：246' },
+    { key: 'capMin', label: '额定容量mAh（Min）', placeholder: '示例：240' },
     { key: 'voltage', label: '额定电压 V', placeholder: '示例：3.87' },
+    { key: 'wh', label: '额定能量 Wh', placeholder: '自动 = 额定电压 × 额定容量', readOnly: true },
     { key: 'dischargeRatio', label: '可放电容量比例(0.2C)', placeholder: '0~1，示例：0.95（可由查询表自动回填）' },
   ];
 
@@ -1958,18 +1979,22 @@
     const capTyp = num(b.capTyp);
     const derate = (ratio === null ? 1 : ratio) * (1 - (threshold === null ? 0 : threshold));
     const available = capTyp === null ? null : capTyp * (ratio === null ? 1 : ratio);
-    return '可用容量（公式名「可用容量」= Typ × 可放电比例）= <b>' + fmt(available, 2)
+    return '可用容量（公式名「可用容量」= 典型容量 × 可放电比例）= <b>' + fmt(available, 2)
       + ' mAh</b>；综合可用电量系数 = 可放电比例 × (1 − 低电量门限) = <b>' + fmt(derate, 4) + '</b>';
   }
 
   function renderBatteryCard(project) {
     const b = project.battery || {};
     const fields = BATTERY_FIELDS.map((f) => {
-      const val = b[f.key] === undefined || b[f.key] === null ? '' : b[f.key];
-      return '<label class="es-battery-field">'
+      // v66：额定能量不再手填，按 额定电压 × 额定容量(Min) 自动算
+      const computed = f.key === 'wh' ? energyText(batteryEnergyWh(b)) : null;
+      const val = computed !== null ? computed : (b[f.key] === undefined || b[f.key] === null ? '' : b[f.key]);
+      return '<label class="es-battery-field' + (f.readOnly ? ' is-readonly' : '') + '">'
         + '<span>' + escapeHtml(f.label) + '</span>'
         + '<input type="text" inputmode="decimal" data-es-battery="' + f.key + '"'
-        + ' value="' + escapeHtml(val) + '" placeholder="' + escapeHtml(f.placeholder) + '" autocomplete="off" />'
+        + (f.readOnly ? ' readonly' : '')
+        + ' value="' + escapeHtml(val) + '" placeholder="' + escapeHtml(f.placeholder) + '" autocomplete="off"'
+        + (f.readOnly ? ' title="额定能量 Wh = 额定电压 V × 额定容量(Min) mAh ÷ 1000，自动计算不可编辑"' : '') + ' />'
         + '</label>';
     }).join('');
     return '<section class="panel rounded-3xl es-card">'
@@ -1984,8 +2009,23 @@
 
   const saveBattery = debounce(() => E.store.save(), 150);
 
+  // v66：额定电压 / 额定容量变化时就地刷新「额定能量 Wh」显示并落库（该格只读）
+  function syncEnergyField(project) {
+    const b = project.battery || {};
+    const text = energyText(batteryEnergyWh(b));
+    const input = root.querySelector('[data-es-battery="wh"]');
+    if (input && input.value !== text) input.value = text;
+    const stored = b.wh === undefined || b.wh === null ? '' : String(b.wh);
+    if (stored !== text) {
+      b.wh = text;
+      saveBattery();
+    }
+  }
+
   function bindBattery(project) {
     root.querySelectorAll('[data-es-battery]').forEach((input) => {
+      // v66：额定能量是只读自动格，不挂输入监听，避免任何途径写坏口径值
+      if (input.readOnly) return;
       input.addEventListener('input', () => {
         const key = input.dataset.esBattery;
         const raw = input.value.trim();
@@ -2007,6 +2047,10 @@
         // Typ 容量变化时，查询表占 Typ 比例与可放电比例联动重算
         if (key === 'capTyp') {
           syncRatioFromTable();
+        }
+        // 额定电压 / 额定容量变化 → 额定能量自动跟随
+        if (key === 'voltage' || key === 'capMin') {
+          syncEnergyField(project);
         }
         // 电池参数变化会影响 DOU，局部刷新模型与对比区
         refreshModelAndCompare();
@@ -2137,7 +2181,7 @@
     const d = derived || E.deriveDischargeRatio(project);
     if (reason === 'no-cap-typ' || d.reason === 'no-cap-typ') {
       return hint('edit_note', '关机电压 <b>' + escapeHtml(cfg.shutdownVoltage) + ' V</b> → 可放电容量 <b>' + fmt(d.capacityMah, 2)
-        + ' mAh</b>；填写电池容量 Typ 后将自动换算并回填比例。');
+        + ' mAh</b>；填写典型容量后将自动换算并回填比例。');
     }
     if (reason === 'ratio-overflow') {
       return hint('warning', '关机电压 <b>' + escapeHtml(cfg.shutdownVoltage) + ' V</b> → 可放电容量 <b>' + fmt(d.capacityMah, 2)
@@ -2442,7 +2486,7 @@
 
     const needTyp = capacityKind !== 'discharge-mah';
     if (needTyp && (!capTyp || capTyp <= 0)) {
-      throw new Error('该表格为剩余容量或百分比口径，需先在电池参数中填写「电池容量 mAh（Typ）」才能换算');
+      throw new Error('该表格为剩余容量或百分比口径，需先在电池参数中填写「典型容量mAh（Typ）」才能换算');
     }
     const rows = [];
     const seen = new Set();
@@ -3152,7 +3196,7 @@
     const text = !r.ok ? (showTextError ? r.error : String(raw).trim()) : (r.empty ? hintText : fmt(r.value, digits === undefined ? 2 : digits));
     const addrText = addr ? '地址 ' + addr + '：' : '汇总展示格（无固定 A1 地址）：';
     const errHint = r.ok ? '' : (r.error === '#VALUE!'
-      ? '（引用的单元格是文字或空值，或电池容量等参数不是数字）'
+      ? '（引用的单元格是文字或空值，或电池容量 / 额定电压等参数不是数字）'
       : (r.error === '#DIV/0!' ? '（除数为 0：总时长或总耗电为 0）' : ''));
     return '<td' + (colspan ? ' colspan="' + colspan + '"' : '') + ' class="' + cls + '" data-es-cell="' + escapeHtml(descKey(desc))
       + '" title="' + escapeHtml(addrText + errHint) + '点击直接编辑（数字 / 文字 / = 公式），fx 为高级试算编辑器">'
@@ -4148,7 +4192,7 @@
       + '汇总区（v63）不再有任何合并单元格：A 列标签、B 列目标、C 列电流、每个模块的时长 / 耗电 / 备注都是独立公式格；Total 行 D/G/J… 放本列时长 SUM、E/H/K… 放本列耗电 SUM、F/I/L… 放备注（备注列为「备注/说明」，与数据行同一种纯文本输入框，不解析公式）；'
       + '平均电流与 Typ/Min 三行的结果放在各模块的时长列（如 D15、D16、D17），右侧耗电列（E15、E16、E17…）是各自独立的空白公式格，可自行写公式；平均电流留空时界面显示自动值，公式引用该地址也取同一个自动值。</p>'
       + '<h5>二、电池参数（随电池卡片实时联动，不硬编码容量）</h5>'
-      + '<p><b>Typ</b> 电池容量 Typ；<b>Min</b> 电池容量 Min；<b>比例</b> 可放电容量比例(0.2C)（空值按 1）；<b>门限</b> 低电量门限（空值按 0）；'
+      + '<p><b>Typ</b> 典型容量；<b>Min</b> 额定容量（Min）；<b>额定能量</b> = 额定电压 × 额定容量 ÷ 1000；<b>比例</b> 可放电容量比例(0.2C)（空值按 1）；<b>门限</b> 低电量门限（空值按 0）；'
       + '<b>可用容量</b> = Typ × 比例（即云表 239 的来源）；<b>折减容量</b> = Typ × 比例 × (1 − 门限)；<b>关机电压 / Wh / 电压</b>。</p>'
       + '<h5>三、结构化名称（按所在行列自动绑定）</h5>'
       + '<p><b>时长</b> 本行本列时长；<b>电流</b> 本行场景当前电流（自定义电流优先）；<b>本列时长 / 本列耗电</b> 本列全部场景行（用于 SUM）；<b>总时长 / 总耗电</b> 本列 Total。</p>'

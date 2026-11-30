@@ -105,6 +105,15 @@
   border-color: #818cf8;
   box-shadow: 0 0 0 3px rgba(129, 140, 248, .14);
 }
+/* v66：额定能量 Wh 由「额定电压 × 额定容量」自动算出，只读展示 */
+.es-battery-field.is-readonly input {
+  background: #f2f4f8;
+  border-color: #e2e7f0;
+  color: #64748b;
+  font-weight: 800;
+  cursor: default;
+}
+.es-battery-field.is-readonly input:focus { border-color: #e2e7f0; box-shadow: none; }
 .es-battery-derate {
   margin: .7rem 0 0;
   padding: .45rem .65rem;
