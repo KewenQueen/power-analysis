@@ -62,6 +62,15 @@
   // 电池可放电容量查询表（v60 起按电池规格书格式）：温度分组 × 放电倍率 × 各截止电压的累计可放电容量
   // { voltages: [3,3.1,3.2,3.3,3.4], rows: [{ id, temp:'25度', cRate:'0.2C', mah: { '3': 246, ... } }] }
   const DEFAULT_CUTOFF_VOLTAGES = [3, 3.1, 3.2, 3.3, 3.4];
+  // v64：截止电压统一按两位小数展示与存储（3 → 3.00，3.05 → 3.05），避免同一列出现 3 / 3.0 / 3.00 混排
+  function roundVoltage(value) {
+    const n = num(value);
+    return n === null ? null : Math.round(n * 100) / 100;
+  }
+  function fmtVoltage(value) {
+    const n = roundVoltage(value);
+    return n === null ? '' : n.toFixed(2);
+  }
   // 电压列：数值升序 + 去重，作为矩阵的统一列定义
   function matrixVoltages(matrix) {
     const list = ((matrix && matrix.voltages) || []).map((v) => num(v)).filter((v) => v !== null);
@@ -1488,7 +1497,7 @@
     store, defaultBattery, latestRecord, scenarioCurrent,
     computeModeStats, computeModelStats, evaluateModel, evaluateSingleLife,
     sortDischargeTable, lookupDischargeCapacity, deriveDischargeRatio,
-    DEFAULT_CUTOFF_VOLTAGES, matrixVoltages, matrixBaseVoltage, matrixCells, matrixCellValue,
+    DEFAULT_CUTOFF_VOLTAGES, roundVoltage, fmtVoltage, matrixVoltages, matrixBaseVoltage, matrixCells, matrixCellValue,
     matrixCurve, matrixFromLegacyTable, matrixSetCell, dischargeCurve, sampleDischargeMatrix,
     defaultProjectConfig, projectConfig,
     DEFAULT_MAH_FORMULA, defaultFoot, defaultModelFooter, createColumn, createModelV2, migrateModelV1,
@@ -1735,7 +1744,7 @@
   const E = window.ES_ENDURANCE;
   const {
     escapeHtml, uid, num, fmt, debounce,
-    projectConfig, defaultProjectConfig, matrixVoltages, matrixCells, matrixCellValue, matrixSetCell,
+    projectConfig, defaultProjectConfig, roundVoltage, fmtVoltage, matrixVoltages, matrixCells, matrixCellValue, matrixSetCell,
     dischargeCurve, DEFAULT_CUTOFF_VOLTAGES,
   } = E;
 
@@ -2057,7 +2066,7 @@
         const pct = tr.querySelector('.es-dm-pct[data-es-dm-pct="' + input.dataset.esDmCell + '"]');
         if (!pct) return;
         const c = num(input.value);
-        pct.textContent = (capTypNow && capTypNow > 0 && c !== null) ? fmt(c / capTypNow * 100, 1) + '%' : '—';
+        pct.textContent = (capTypNow && capTypNow > 0 && c !== null) ? fmt(c / capTypNow * 100, 1) + '%' : '';
       });
     });
     if (!derived.ok) {
@@ -2123,14 +2132,18 @@
     const rows = matrix.rows || [];
     const pctOf = (v) => {
       const c = num(v);
-      return (capTyp && capTyp > 0 && c !== null) ? fmt(c / capTyp * 100, 1) + '%' : '—';
+      // v64：没有容量（或未填 Typ）时不再显示「—」横杠，直接留空
+      return (capTyp && capTyp > 0 && c !== null) ? fmt(c / capTyp * 100, 1) + '%' : '';
     };
     const body = rows.length ? rows.map((row) => {
       const cells = voltages.map((v) => {
         const val = matrixCellValue(row, v);
         return '<td class="es-dm-cell">'
+          + '<span class="es-dm-cellwrap">'
           + '<input type="text" inputmode="decimal" class="es-dt-input" data-es-dm-cell="' + v + '"'
-          + ' value="' + escapeHtml(val === null ? '' : val) + '" placeholder="mAh" autocomplete="off" />'
+          + ' value="' + escapeHtml(val === null ? '' : val) + '" autocomplete="off" />'
+          + '<span class="es-dm-unit">mAh</span>'
+          + '</span>'
           + '<span class="es-dm-pct" data-es-dm-pct="' + v + '">' + pctOf(val) + '</span>'
           + '</td>';
       }).join('');
@@ -2148,7 +2161,7 @@
 
     const headVoltages = voltages.map((v) => '<th class="es-dm-vhead">'
       + '<span class="es-dm-vwrap"><input type="text" inputmode="decimal" class="es-dm-vinput" data-es-dm-voltage="' + v
-      + '" value="' + escapeHtml(v) + '" autocomplete="off" /><small>V</small>'
+      + '" value="' + escapeHtml(fmtVoltage(v)) + '" autocomplete="off" /><small>V</small>'
       + '<button type="button" class="es-icon-btn es-icon-danger es-dm-vdel" data-es-dm-vdel="' + v
       + '" title="删除该电压列"><span class="material-symbols-outlined">close</span></button></span></th>').join('');
 
@@ -2192,11 +2205,16 @@
       try {
         const parsed = await parseDischargeFile(file, num(b.capTyp));
         // 导入的电压 - 容量点作为「25度 / 0.2C」一行并入矩阵，并对齐矩阵电压列
-        const voltages = parsed.rows.map((r) => r.voltage);
+        // v64：电压按两位小数归一，避免导入出现 3.004 / 3.0000001 这类列
+        const mah = {};
+        parsed.rows.forEach((r) => {
+          const v = roundVoltage(r.voltage);
+          if (v === null) return;
+          mah[String(v)] = r.capacityMah;
+        });
+        const voltages = Object.keys(mah).map((k) => num(k)).filter((v) => v !== null);
         matrixVoltages(matrix).forEach((v) => { if (voltages.indexOf(v) === -1) voltages.push(v); });
         matrix.voltages = voltages.sort((x, y) => x - y);
-        const mah = {};
-        parsed.rows.forEach((r) => { mah[String(r.voltage)] = r.capacityMah; });
         matrix.rows = [{ id: uid('dt'), temp: '25度', cRate: '0.2C', mah: mah }];
         E.store.save();
         render();
@@ -2274,11 +2292,11 @@
     root.querySelectorAll('[data-es-dm-voltage]').forEach((input) => {
       input.addEventListener('change', () => {
         const from = num(input.dataset.esDmVoltage);
-        const to = num(input.value);
+        const to = roundVoltage(input.value);
         const list = matrixVoltages(matrix);
         if (to === null || to <= 0 || (from !== null && list.indexOf(to) !== -1 && to !== from)) {
           input.classList.add('is-invalid');
-          input.value = input.dataset.esDmVoltage;
+          input.value = fmtVoltage(input.dataset.esDmVoltage);
           return;
         }
         input.classList.remove('is-invalid');
@@ -2328,7 +2346,7 @@
         E.store.save();
         const capTyp = num(b.capTyp);
         const pct = tr.querySelector('.es-dm-pct[data-es-dm-pct="' + input.dataset.esDmCell + '"]');
-        if (pct) pct.textContent = (capTyp && capTyp > 0 && parsed !== '') ? fmt(parsed / capTyp * 100, 1) + '%' : '—';
+        if (pct) pct.textContent = (capTyp && capTyp > 0 && parsed !== '' && parsed !== null) ? fmt(parsed / capTyp * 100, 1) + '%' : '';
         syncRatioFromTable();
       });
     });
