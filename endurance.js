@@ -99,9 +99,114 @@
     if (!row.mah || typeof row.mah !== 'object') row.mah = {};
     row.mah[String(voltage)] = value;
   }
+
+  // ---------- v67：矩阵以「占 Typ 比例」为数据源 ----------
+  // row.pct[电压] = 百分数值（0~100，2 位小数）是唯一输入；可放电容量 = 比例 × 典型容量(Typ) 自动派生。
+  // row.mah 保留为派生缓存，插值 / DOU / 导出仍读容量，保证下游口径不变。
+  function roundPercentage(value) {
+    const n = num(value);
+    return n === null ? null : Math.round(n * 100) / 100;
+  }
+  function roundCapacity(value) {
+    const n = num(value);
+    return n === null ? null : Math.round(n * 100) / 100;
+  }
+  // 数字转文本：最多 2 位小数、不补尾零（避免 Number.toLocaleString 给 1000 以上加千分位）
+  function capText(value) {
+    const n = roundCapacity(value);
+    return n === null ? '' : String(n);
+  }
+  function matrixPctMap(row) {
+    if (!row || typeof row !== 'object') return {};
+    if (!row.pct || typeof row.pct !== 'object') row.pct = {};
+    return row.pct;
+  }
+  function matrixPctValue(row, voltage) {
+    const cells = matrixPctMap(row);
+    const v = num(voltage);
+    if (v === null) return null;
+    if (Object.prototype.hasOwnProperty.call(cells, String(v))) return num(cells[String(v)]);
+    const key = Object.keys(cells).find((k) => num(k) === v);
+    return key === undefined ? null : num(cells[key]);
+  }
+  function matrixSetPct(row, voltage, value) {
+    const cells = matrixPctMap(row);
+    cells[String(voltage)] = value;
+  }
+  // 容量 = 比例(%) ÷ 100 × 典型容量；Typ 缺失 / 非正数时无法换算
+  function capacityFromPct(pct, capTyp) {
+    const p = num(pct);
+    const t = num(capTyp);
+    if (p === null || t === null || t <= 0) return null;
+    return roundCapacity(p * t / 100);
+  }
+  // 单元格口径：能算就用「比例 × Typ」，算不了（未填 Typ 的历史数据）回退到已存容量
+  function matrixCellCapacity(row, voltage, capTyp) {
+    const pct = matrixPctValue(row, voltage);
+    const t = num(capTyp);
+    if (pct !== null && t !== null && t > 0) return capacityFromPct(pct, t);
+    return matrixCellValue(row, voltage);
+  }
+  // 单元格 key 全量：矩阵列 + 行内已有比例 / 容量，按数值去重，兼容 '3.0' 这类历史字符串 key
+  function matrixCellKeys(matrix, row) {
+    const list = [];
+    const push = (v) => {
+      const n = num(v);
+      if (n === null || list.indexOf(n) !== -1) return;
+      list.push(n);
+    };
+    matrixVoltages(matrix).forEach(push);
+    Object.keys(matrixCells(row)).forEach(push);
+    Object.keys(matrixPctMap(row)).forEach(push);
+    return list;
+  }
+  // 比例 → 容量 全量同步（Typ 变化 / 老数据迁移 / 导入后调用）。幂等：
+  // 老数据只有容量时先按当前 Typ 反推比例；没有可用 Typ 时不改容量，避免丢历史值。
+  function syncMatrixFromPct(battery) {
+    const b = battery || {};
+    const matrix = b.dischargeMatrix;
+    if (!matrix || !Array.isArray(matrix.rows)) return false;
+    const capTyp = num(b.capTyp);
+    const typOk = capTyp !== null && capTyp > 0;
+    let changed = false;
+    matrix.rows.forEach((row) => {
+      if (!row.pct || typeof row.pct !== 'object') { row.pct = {}; changed = true; }
+      matrixCellKeys(matrix, row).forEach((v) => {
+        const key = String(v);
+        let pct = matrixPctValue(row, v);
+        const capacity = matrixCellValue(row, v);
+        if (pct === null && capacity !== null && typOk) {
+          const derived = roundPercentage(capacity / capTyp * 100);
+          if (derived !== null) { matrixSetPct(row, v, derived); pct = derived; changed = true; }
+        }
+        if (pct === null || !typOk) return;
+        const next = capacityFromPct(pct, capTyp);
+        const cells = matrixCells(row);
+        const hasCanonical = Object.prototype.hasOwnProperty.call(cells, key);
+        if (next !== null && (!hasCanonical || String(capacity === null ? '' : capacity) !== String(next))) {
+          matrixSetCell(row, v, next);
+          changed = true;
+        }
+        const pcts = matrixPctMap(row);
+        if (!Object.prototype.hasOwnProperty.call(pcts, key)) {
+          matrixSetPct(row, v, pct);
+          changed = true;
+        }
+        // 清理同数值的历史 key（如 '3.0' / '3.00'），避免同一列存多份值
+        Object.keys(cells).forEach((k) => {
+          if (k !== key && num(k) === v) { delete cells[k]; changed = true; }
+        });
+        Object.keys(pcts).forEach((k) => {
+          if (k !== key && num(k) === v) { delete pcts[k]; changed = true; }
+        });
+      });
+    });
+    return changed;
+  }
   function sampleDischargeMatrix() {
     // 示例数据 = 246mAh 电池（与 3.4V/0.95 比例的示例口径一致），按倍率递增逐格衰减
     const base = { 3: 246, 3.1: 243.5, 3.2: 240.5, 3.3: 238, 3.4: 233.7 };
+    const typ = 246;
     const rates = [
       ['0.2C', 1], ['0.5C', 0.965], ['1.0C', 0.93], ['1.5C', 0.9], ['2C', 0.875], ['4C', 0.82],
     ];
@@ -109,8 +214,13 @@
       voltages: DEFAULT_CUTOFF_VOLTAGES.slice(),
       rows: rates.map(([rate, k]) => {
         const mah = {};
-        DEFAULT_CUTOFF_VOLTAGES.forEach((v) => { mah[String(v)] = Math.round(base[v] * k * 10) / 10; });
-        return { id: uid('dt'), temp: '25度', cRate: rate, mah: mah };
+        const pct = {};
+        DEFAULT_CUTOFF_VOLTAGES.forEach((v) => {
+          const p = roundPercentage(base[v] * k / typ * 100);
+          pct[String(v)] = p;
+          mah[String(v)] = capacityFromPct(p, typ);
+        });
+        return { id: uid('dt'), temp: '25度', cRate: rate, mah: mah, pct: pct };
       }),
     };
   }
@@ -511,7 +621,10 @@
       (b.dischargeMatrix.rows || []).forEach((row) => {
         if (!row.id) { row.id = uid('dt'); changed = true; }
         if (!row.mah || typeof row.mah !== 'object') { row.mah = {}; changed = true; }
+        if (!row.pct || typeof row.pct !== 'object') { row.pct = {}; changed = true; }
       });
+      // v67：比例是数据源，容量 = 比例 × Typ 自动重算；老数据只有容量时先按当前 Typ 反推比例
+      if (syncMatrixFromPct(b)) changed = true;
       // v66：额定能量改为自动计算（额定电压 × 额定容量 Min ÷ 1000），老的手填值一次性改写为口径值
       if (b.energyAuto !== true) {
         b.wh = energyText(batteryEnergyWh(b));
@@ -841,7 +954,11 @@
     }
     if (p.battery && p.battery.dischargeMatrix && Array.isArray(p.battery.dischargeMatrix.rows)) {
       p.battery.dischargeMatrix = Object.assign({}, p.battery.dischargeMatrix, {
-        rows: p.battery.dischargeMatrix.rows.map((r) => Object.assign({}, r, { id: uid('dt'), mah: Object.assign({}, r.mah) })),
+        rows: p.battery.dischargeMatrix.rows.map((r) => Object.assign({}, r, {
+          id: uid('dt'),
+          mah: Object.assign({}, r.mah),
+          pct: Object.assign({}, r.pct),
+        })),
       });
     }
 
@@ -1544,6 +1661,7 @@
     sortDischargeTable, lookupDischargeCapacity, deriveDischargeRatio,
     DEFAULT_CUTOFF_VOLTAGES, roundVoltage, fmtVoltage, matrixVoltages, matrixBaseVoltage, matrixCells, matrixCellValue,
     matrixCurve, matrixFromLegacyTable, matrixSetCell, dischargeCurve, sampleDischargeMatrix,
+    matrixPctValue, matrixSetPct, capacityFromPct, matrixCellCapacity, syncMatrixFromPct, roundPercentage, capText,
     defaultProjectConfig, projectConfig,
     DEFAULT_MAH_FORMULA, defaultFoot, defaultModelFooter, createColumn, createModelV2, migrateModelV1,
     defaultScenarioDefs, buildDefaultScenarios, mergeDefaultScenarios, currentCompare,
@@ -1791,6 +1909,7 @@
     escapeHtml, uid, num, fmt, debounce,
     projectConfig, defaultProjectConfig, batteryEnergyWh, energyText, roundVoltage, fmtVoltage, matrixVoltages, matrixCells, matrixCellValue, matrixSetCell,
     dischargeCurve, DEFAULT_CUTOFF_VOLTAGES,
+    matrixPctValue, matrixSetPct, capacityFromPct, matrixCellCapacity, syncMatrixFromPct, capText,
   } = E;
 
   const root = document.getElementById('enduranceStatusRoot');
@@ -2118,26 +2237,44 @@
   }
 
   // ---------- 电池可放电容量查询表 ----------
+  // v67：查询表格内显示口径 —— 上方「占 Typ 比例」（可编辑），下方「可放电容量 = 比例 × Typ」（派生只读）
+  function cellCapacityText(row, voltage, capTyp) {
+    const text = capText(matrixCellCapacity(row, voltage, capTyp));
+    return text === '' ? '' : text + ' mAh';
+  }
+  function paintMatrixCells(project) {
+    const b = (project && project.battery) || {};
+    const capTyp = num(b.capTyp);
+    const typOk = capTyp !== null && capTyp > 0;
+    const matrix = b.dischargeMatrix || { rows: [] };
+    root.querySelectorAll('[data-es-dm-row]').forEach((tr) => {
+      const row = (matrix.rows || []).find((r) => r.id === tr.dataset.esDmRow);
+      if (!row) return;
+      tr.querySelectorAll('[data-es-dm-pct-cell]').forEach((input) => {
+        const v = input.dataset.esDmPctCell;
+        const text = capText(matrixPctValue(row, v));
+        // 正在输入的格子不回写，避免吃掉小数点 / 尾随 0
+        if (document.activeElement !== input && input.value !== text) input.value = text;
+        input.readOnly = !typOk;
+        input.classList.toggle('is-locked', !typOk);
+        input.title = typOk ? '' : '请先在电池参数填写「典型容量mAh（Typ）」，容量才能按比例换算';
+        const capEl = tr.querySelector('.es-dm-cap[data-es-dm-cap="' + v + '"]');
+        if (capEl) capEl.textContent = cellCapacityText(row, v, capTyp);
+      });
+    });
+  }
+
   // 依据关机电压 + 查询表自动回填可放电容量比例(0.2C)；只更新输入框值，不整卡重绘以避免丢焦点。
   // 防抖回调内重新取当前激活项目，避免快速切换项目后 pending 闭包把旧项目数据写进新 DOM。
   const syncRatioFromTable = debounce(function () {
     const project = E.store.activeProject();
     if (!project) return;
+    const b = project.battery || {};
+    // v67：Typ 变化 → 按「比例 × Typ」重算全部容量（比例是数据源，容量是派生值）
+    if (syncMatrixFromPct(b)) E.store.save();
+    paintMatrixCells(project);
     const derived = E.deriveDischargeRatio(project);
     const syncEl = root.querySelector('.es-discharge-sync');
-    const b = project.battery || {};
-    // Typ 容量变化时，就地刷新矩阵每格的「占 Typ 比例」
-    const capTypNow = num(b.capTyp);
-    root.querySelectorAll('[data-es-dm-row]').forEach((tr) => {
-      const row = ((b.dischargeMatrix || {}).rows || []).find((r) => r.id === tr.dataset.esDmRow);
-      if (!row) return;
-      tr.querySelectorAll('[data-es-dm-cell]').forEach((input) => {
-        const pct = tr.querySelector('.es-dm-pct[data-es-dm-pct="' + input.dataset.esDmCell + '"]');
-        if (!pct) return;
-        const c = num(input.value);
-        pct.textContent = (capTypNow && capTypNow > 0 && c !== null) ? fmt(c / capTypNow * 100, 1) + '%' : '';
-      });
-    });
     if (!derived.ok) {
       if (syncEl) syncEl.innerHTML = dischargeSyncHint(project, derived.reason);
       return;
@@ -2197,23 +2334,22 @@
     const matrix = b.dischargeMatrix || { voltages: DEFAULT_CUTOFF_VOLTAGES.slice(), rows: [] };
     const voltages = matrixVoltages(matrix);
     const capTyp = num(b.capTyp);
+    const typOk = capTyp !== null && capTyp > 0;
     const derived = E.deriveDischargeRatio(project);
     const rows = matrix.rows || [];
-    const pctOf = (v) => {
-      const c = num(v);
-      // v64：没有容量（或未填 Typ）时不再显示「—」横杠，直接留空
-      return (capTyp && capTyp > 0 && c !== null) ? fmt(c / capTyp * 100, 1) + '%' : '';
-    };
     const body = rows.length ? rows.map((row) => {
       const cells = voltages.map((v) => {
-        const val = matrixCellValue(row, v);
+        // v67：上方可编辑「占 Typ 比例」，下方只读「可放电容量 = 比例 × 典型容量」
+        const pctText = capText(matrixPctValue(row, v));
         return '<td class="es-dm-cell">'
           + '<span class="es-dm-cellwrap">'
-          + '<input type="text" inputmode="decimal" class="es-dt-input" data-es-dm-cell="' + v + '"'
-          + ' value="' + escapeHtml(val === null ? '' : val) + '" autocomplete="off" />'
-          + '<span class="es-dm-unit">mAh</span>'
+          + '<input type="text" inputmode="decimal" class="es-dt-input es-dm-pct-input" data-es-dm-pct-cell="' + v + '"'
+          + ' value="' + escapeHtml(pctText) + '"'
+          + (typOk ? '' : ' readonly title="请先在电池参数填写「典型容量mAh（Typ）」，容量才能按比例换算"')
+          + ' autocomplete="off" />'
+          + '<span class="es-dm-unit">%</span>'
           + '</span>'
-          + '<span class="es-dm-pct" data-es-dm-pct="' + v + '">' + pctOf(val) + '</span>'
+          + '<span class="es-dm-cap" data-es-dm-cap="' + v + '">' + cellCapacityText(row, v, capTyp) + '</span>'
           + '</td>';
       }).join('');
       return '<tr data-es-dm-row="' + escapeHtml(row.id) + '">'
@@ -2226,7 +2362,7 @@
         + '" title="删除该行"><span class="material-symbols-outlined">close</span></button></td>'
         + '</tr>';
     }).join('') : '<tr><td colspan="' + (voltages.length + 3)
-      + '" class="es-table-empty">暂无数据，导入电池规格书或点「新增一行」维护温度 / 放电倍率下的可放电容量</td></tr>';
+      + '" class="es-table-empty">暂无数据，导入电池规格书或点「新增一行」维护温度 / 放电倍率下各截止电压的占 Typ 比例（可放电容量自动换算）</td></tr>';
 
     const headVoltages = voltages.map((v) => '<th class="es-dm-vhead">'
       + '<span class="es-dm-vwrap"><input type="text" inputmode="decimal" class="es-dm-vinput" data-es-dm-voltage="' + v
@@ -2243,10 +2379,10 @@
       + '<button type="button" class="template-btn template-btn-sm" data-es-dt-add-v><span class="material-symbols-outlined text-sm">add_column_right</span>新增电压列</button>'
       + '<button type="button" class="template-btn template-btn-sm template-btn-danger" data-es-dt-clear><span class="material-symbols-outlined text-sm">delete_sweep</span>清空</button>'
       + '</div></div>'
-      + '<p class="es-discharge-tip"><span class="es-hint-text">按电池规格书格式维护：每行一个「温度 + 放电倍率」，各截止电压列填<b>从满电放至该电压的累计可放电容量（mAh）</b>，格内小字为占 Typ 容量比例。可放电比例按 0.2C 行插值，支持 .xlsx / .xls / .csv 导入。</span></p>'
+      + '<p class="es-discharge-tip"><span class="es-hint-text">按电池规格书格式维护：每行一个「温度 + 放电倍率」，每格<b>上方填占 Typ 容量比例（%）</b>，<b>下方自动显示可放电容量（mAh）= 比例 × 典型容量</b>。可放电比例按 0.2C 行插值，支持 .xlsx / .xls / .csv 导入；未填典型容量时比例不可编辑，容量按导入值保留。</span></p>'
       + '<div class="es-table-wrap"><table class="es-table es-discharge-table es-matrix-table"><thead>'
       + '<tr><th rowspan="2">温度</th><th rowspan="2">放电倍率</th>'
-      + '<th colspan="' + voltages.length + '">截止电压（可放电 mAh / 占 Typ）</th><th rowspan="2" style="width:56px">操作</th></tr>'
+      + '<th colspan="' + voltages.length + '">截止电压（占 Typ 比例 / 可放电 mAh）</th><th rowspan="2" style="width:56px">操作</th></tr>'
       + '<tr>' + headVoltages + '</tr>'
       + '</thead><tbody>' + body + '</tbody></table></div>'
       + '<p class="es-discharge-sync">' + dischargeSyncHint(project, derived.reason, derived.ok ? derived : null) + '</p>'
@@ -2284,12 +2420,18 @@
         const voltages = Object.keys(mah).map((k) => num(k)).filter((v) => v !== null);
         matrixVoltages(matrix).forEach((v) => { if (voltages.indexOf(v) === -1) voltages.push(v); });
         matrix.voltages = voltages.sort((x, y) => x - y);
-        matrix.rows = [{ id: uid('dt'), temp: '25度', cRate: '0.2C', mah: mah }];
+        matrix.rows = [{ id: uid('dt'), temp: '25度', cRate: '0.2C', mah: mah, pct: {} }];
+        // v67：导入的是容量，按当前 Typ 反推比例并回写容量，保证「比例 × Typ = 容量」口径一致
+        const typNow = num(b.capTyp);
+        const pctDerived = syncMatrixFromPct(b);
         E.store.save();
         render();
+        const pctNote = (typNow !== null && typNow > 0)
+          ? '\n已按典型容量 ' + capText(typNow) + ' mAh 反推每格占 Typ 比例' + (pctDerived ? '' : '（无变化）') + '。'
+          : '\n未填典型容量：比例暂不可编辑，请先在电池参数补「典型容量mAh（Typ）」。';
         await window.ES_MODAL.alert({
           title: '导入成功', icon: 'check_circle',
-          message: '从「' + parsed.sheetName + '」导入 ' + parsed.rows.length + ' 个截止电压容量，作为「25度 / 0.2C」一行。\n' + parsed.note,
+          message: '从「' + parsed.sheetName + '」导入 ' + parsed.rows.length + ' 个截止电压容量，作为「25度 / 0.2C」一行。\n' + parsed.note + pctNote,
         });
         syncRatioFromTable();
       } catch (error) {
@@ -2302,9 +2444,10 @@
 
     root.querySelector('[data-es-dt-add]').addEventListener('click', () => {
       const cells = {};
-      matrixVoltages(matrix).forEach((v) => { cells[String(v)] = ''; });
+      const pcts = {};
+      matrixVoltages(matrix).forEach((v) => { cells[String(v)] = ''; pcts[String(v)] = ''; });
       const last = matrix.rows[matrix.rows.length - 1];
-      matrix.rows.push({ id: uid('dt'), temp: last ? last.temp : '25度', cRate: last ? last.cRate : '0.2C', mah: cells });
+      matrix.rows.push({ id: uid('dt'), temp: last ? last.temp : '25度', cRate: last ? last.cRate : '0.2C', mah: cells, pct: pcts });
       E.store.save();
       render();
     });
@@ -2313,7 +2456,7 @@
       const vs = matrixVoltages(matrix);
       const next = vs.length ? Math.round((vs[vs.length - 1] + 0.1) * 100) / 100 : DEFAULT_CUTOFF_VOLTAGES[0];
       matrix.voltages = vs.concat([next]);
-      matrix.rows.forEach((row) => { matrixSetCell(row, next, ''); });
+      matrix.rows.forEach((row) => { matrixSetCell(row, next, ''); matrixSetPct(row, next, ''); });
       E.store.save();
       render();
     });
@@ -2350,6 +2493,10 @@
         matrix.rows.forEach((row) => {
           const cells = matrixCells(row);
           Object.keys(cells).forEach((k) => { if (num(k) === v) delete cells[k]; });
+          // v67：比例列同步删除，避免残留孤立 key
+          if (row.pct && typeof row.pct === 'object') {
+            Object.keys(row.pct).forEach((k) => { if (num(k) === v) delete row.pct[k]; });
+          }
         });
         E.store.save();
         render();
@@ -2380,6 +2527,17 @@
                 cells[String(to)] = val;
               }
             });
+            // v67：比例列同步搬家，否则改完电压后比例仍挂在旧 key 上
+            const pcts = row.pct && typeof row.pct === 'object' ? row.pct : null;
+            if (pcts) {
+              Object.keys(pcts).forEach((k) => {
+                if (num(k) === from) {
+                  const val = pcts[k];
+                  delete pcts[k];
+                  pcts[String(to)] = val;
+                }
+              });
+            }
           });
         }
         E.store.save();
@@ -2399,11 +2557,15 @@
       });
     });
 
-    root.querySelectorAll('[data-es-dm-cell]').forEach((input) => {
+    // v67：格内编辑的是「占 Typ 比例」，容量按 比例 × Typ 自动派生并落库；非法值标红不入库
+    root.querySelectorAll('[data-es-dm-pct-cell]').forEach((input) => {
       input.addEventListener('input', () => {
+        if (input.readOnly) return;
         const tr = input.closest('[data-es-dm-row]');
         const row = matrix.rows.find((r) => r.id === tr.dataset.esDmRow);
         if (!row) return;
+        const capTyp = num(b.capTyp);
+        if (capTyp === null || capTyp <= 0) return;
         const raw = input.value.trim();
         const parsed = raw === '' ? '' : num(raw);
         if (raw !== '' && (parsed === null || parsed < 0)) {
@@ -2411,11 +2573,13 @@
           return;
         }
         input.classList.remove('is-invalid');
-        matrixSetCell(row, input.dataset.esDmCell, raw);
+        const v = input.dataset.esDmPctCell;
+        matrixSetPct(row, v, parsed === '' ? '' : Math.round(parsed * 100) / 100);
+        const capacity = parsed === '' ? null : capacityFromPct(parsed, capTyp);
+        matrixSetCell(row, v, capacity === null ? '' : capacity);
         E.store.save();
-        const capTyp = num(b.capTyp);
-        const pct = tr.querySelector('.es-dm-pct[data-es-dm-pct="' + input.dataset.esDmCell + '"]');
-        if (pct) pct.textContent = (capTyp && capTyp > 0 && parsed !== '' && parsed !== null) ? fmt(parsed / capTyp * 100, 1) + '%' : '';
+        const capEl = tr.querySelector('.es-dm-cap[data-es-dm-cap="' + v + '"]');
+        if (capEl) capEl.textContent = cellCapacityText(row, v, capTyp);
         syncRatioFromTable();
       });
     });

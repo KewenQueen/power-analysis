@@ -499,16 +499,25 @@
   letter-spacing: .01em;
   white-space: nowrap;
 }
-.es-dm-pct {
+/* v67：格内上方是「占 Typ 比例」（可编辑、右侧常驻 %），下方是派生出来的「可放电容量 mAh」 */
+.es-dm-pct-input { font-weight: 700; }
+/* 未填典型容量时比例不可编辑，用灰底提示 */
+.es-dm-pct-input.is-locked {
+  background: #eef0f4;
+  color: #a3aab7;
+  cursor: not-allowed;
+}
+.es-dm-cap {
   display: block;
   margin-top: .12rem;
   text-align: center;
   font-size: .6rem;
-  font-weight: 800;
-  color: #6366f1;
+  font-weight: 700;
+  color: #64748b;
+  letter-spacing: .01em;
 }
-/* v64：没有容量 / 未填 Typ 时不显示「—」横杠占位 */
-.es-dm-pct:empty { display: none; }
+/* 没有容量（未填比例 / 未填 Typ）时不显示占位横杠 */
+.es-dm-cap:empty { display: none; }
 
 /* ---------- v60：项目配置（关机电压 / 低电量门限） ---------- */
 .es-project-config {
