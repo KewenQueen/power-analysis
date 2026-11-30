@@ -499,7 +499,7 @@
   letter-spacing: .01em;
   white-space: nowrap;
 }
-/* v67：格内上方是「占 Typ 比例」（可编辑、右侧常驻 %），下方是派生出来的「可放电容量 mAh」 */
+/* v68：格内两行都是正常格子——上格比例可编辑，下格容量只读同款方框 */
 .es-dm-pct-input { font-weight: 700; }
 /* 未填典型容量时比例不可编辑，用灰底提示 */
 .es-dm-pct-input.is-locked {
@@ -507,17 +507,25 @@
   color: #a3aab7;
   cursor: not-allowed;
 }
+.es-dm-capwrap { margin-top: .16rem; }
+/* 与上面的比例输入框同宽、同边框、同字号，视觉上就是一个只读格子 */
 .es-dm-cap {
-  display: block;
-  margin-top: .12rem;
-  text-align: center;
-  font-size: .6rem;
+  display: inline-block;
+  box-sizing: border-box;
+  width: 58px;
+  min-height: 1.62rem;
+  border: 1px solid #e2e8f0;
+  border-radius: .45rem;
+  padding: .3rem .3rem;
+  font-size: .7rem;
   font-weight: 700;
-  color: #64748b;
-  letter-spacing: .01em;
+  line-height: 1.02rem;
+  text-align: center;
+  color: #475569;
+  background: #f6f8fc;
+  white-space: nowrap;
+  overflow: hidden;
 }
-/* 没有容量（未填比例 / 未填 Typ）时不显示占位横杠 */
-.es-dm-cap:empty { display: none; }
 
 /* ---------- v60：项目配置（关机电压 / 低电量门限） ---------- */
 .es-project-config {

@@ -2237,10 +2237,9 @@
   }
 
   // ---------- 电池可放电容量查询表 ----------
-  // v67：查询表格内显示口径 —— 上方「占 Typ 比例」（可编辑），下方「可放电容量 = 比例 × Typ」（派生只读）
+  // v68：查询表格内两行都是「正常格子」——上格可编辑「占 Typ 比例(%)」，下格只读展示派生容量(mAh)
   function cellCapacityText(row, voltage, capTyp) {
-    const text = capText(matrixCellCapacity(row, voltage, capTyp));
-    return text === '' ? '' : text + ' mAh';
+    return capText(matrixCellCapacity(row, voltage, capTyp));
   }
   function paintMatrixCells(project) {
     const b = (project && project.battery) || {};
@@ -2349,7 +2348,12 @@
           + ' autocomplete="off" />'
           + '<span class="es-dm-unit">%</span>'
           + '</span>'
-          + '<span class="es-dm-cap" data-es-dm-cap="' + v + '">' + cellCapacityText(row, v, capTyp) + '</span>'
+          + '<span class="es-dm-cellwrap es-dm-capwrap">'
+          + '<span class="es-dm-cap" data-es-dm-cap="' + v + '" aria-readonly="true"'
+          + ' title="可放电容量 = 占 Typ 比例 × 典型容量（自动计算，不可编辑）">'
+          + cellCapacityText(row, v, capTyp) + '</span>'
+          + '<span class="es-dm-unit">mAh</span>'
+          + '</span>'
           + '</td>';
       }).join('');
       return '<tr data-es-dm-row="' + escapeHtml(row.id) + '">'
