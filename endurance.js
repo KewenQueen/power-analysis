@@ -234,7 +234,7 @@
       return { id: uid('mr'), scenarioId: scenario.id, label: '', currentRaw: '', note: '', cells: cells };
     });
     return {
-      v: 3, footerVersion: 2, footerScheme: 3, addrScheme: 2, id: uid('m'), name: name, columns: columns, rows: rows,
+      v: 3, footerVersion: 2, footerScheme: 4, addrScheme: 2, id: uid('m'), name: name, columns: columns, rows: rows,
       foot: foot, footer: defaultModelFooter(),
     };
   }
@@ -262,7 +262,7 @@
       return { id: uid('mr'), scenarioId: oldRow.scenarioId, label: '', currentRaw: '', note: oldRow.note || '', cells: cells };
     });
     return {
-      v: 2, footerVersion: 2, footerScheme: 3, addrScheme: 2, id: model.id, name: model.name, columns: columns, rows: rows,
+      v: 2, footerVersion: 2, footerScheme: 4, addrScheme: 2, id: model.id, name: model.name, columns: columns, rows: rows,
       foot: foot, footer: defaultModelFooter(),
     };
   }
@@ -575,6 +575,12 @@
             // v63：取消汇总区合并（A:B 标签、时长+耗电合并），老公式指向合并区右半边的引用折回左边
             migrateFooterUnmergeV63(migrated);
             migrated.footerScheme = 3;
+            changed = true;
+          }
+          if (migrated.footerScheme < 4) {
+            // v65：Typ / Min 行的「时长 + 耗电」重新合并成一格，右侧 blankTyp / blankMin 不再独立
+            migrateFooterMergeDouV65(migrated);
+            migrated.footerScheme = 4;
             changed = true;
           }
           if (migrated.addrScheme !== 2) {
@@ -1099,6 +1105,24 @@
     if (model.footer && !model.footer.target) model.footer.target = defaultFooterTarget();
   }
 
+  // v65：Typ / Min 行的「时长 + 耗电」重新合并成一格，右侧 blankTyp / blankMin 不再独立存在。
+  // 若用户此前在空白格里写过内容、而结果格为空，则把内容折到结果格，避免数据被隐藏。
+  function migrateFooterMergeDouV65(model) {
+    if (!model || !model.foot) return;
+    (model.columns || []).forEach((col) => {
+      const f = model.foot[col.id];
+      if (!f) return;
+      [['douTyp', 'blankTyp'], ['douMin', 'blankMin']].forEach((pair) => {
+        const main = pair[0];
+        const blank = pair[1];
+        const blankRaw = String(f[blank] === undefined || f[blank] === null ? '' : f[blank]).trim();
+        const mainRaw = String(f[main] === undefined || f[main] === null ? '' : f[main]).trim();
+        if (blankRaw !== '' && mainRaw === '') f[main] = f[blank];
+        f[blank] = '';
+      });
+    });
+  }
+
   // 删除第 deletedDataIndex 个数据行（0-based）后：
   //   指向被删行 → (1/0)；指向其下方的行号整体 -1；上方不动。列字母保持不变。
   function rewriteRefsAfterRowDelete(model, deletedDataIndex) {
@@ -1266,10 +1290,11 @@
       }
       const footerTypes = {
         [totalRow]: ['td', 'tm', 'noteTotal'],
-        // v63：平均 / Typ / Min 行不再合并「时长+耗电」，两列各自独立（右侧是 blank* 空白公式格）
+        // v63：平均行不再合并「时长+耗电」，两列各自独立（右侧是 blankAvg 空白公式格）
         [avgRow]: ['avg', 'blankAvg', 'noteAvg'],
-        [douRow]: ['douTyp', 'blankTyp', 'noteTyp'],
-        [minRow]: ['douMin', 'blankMin', 'noteMin'],
+        // v65：Typ / Min 行的时长列与耗电列合并成一格，右侧耗电列地址指向同一结果（保持旧引用可用）
+        [douRow]: ['douTyp', 'douTyp', 'noteTyp'],
+        [minRow]: ['douMin', 'douMin', 'noteMin'],
       };
       return footerTypes[ref.row] ? { kind: 'foot', colId: colId, t: footerTypes[ref.row][offset] } : null;
     }
@@ -3115,7 +3140,7 @@
   }
 
   // 汇总/数据通用格（v63 起一个物理列一个格，汇总区不再合并）：数字 / 文字 / = 公式都能写
-  function formulaCellHtml(ev, model, desc, digits) {
+  function formulaCellHtml(ev, model, desc, digits, colspan) {
     const addr = E.addressOf(model, desc);
     const raw = getRaw(model, desc);
     const r = ev.result(desc);
@@ -3129,10 +3154,24 @@
     const errHint = r.ok ? '' : (r.error === '#VALUE!'
       ? '（引用的单元格是文字或空值，或电池容量等参数不是数字）'
       : (r.error === '#DIV/0!' ? '（除数为 0：总时长或总耗电为 0）' : ''));
-    return '<td class="' + cls + '" data-es-cell="' + escapeHtml(descKey(desc))
+    return '<td' + (colspan ? ' colspan="' + colspan + '"' : '') + ' class="' + cls + '" data-es-cell="' + escapeHtml(descKey(desc))
       + '" title="' + escapeHtml(addrText + errHint) + '点击直接编辑（数字 / 文字 / = 公式），fx 为高级试算编辑器">'
       + '<span class="es-cell-text' + (showTextError ? ' es-cell-text-error' : '') + '">' + escapeHtml(text) + '</span>'
       + '<button type="button" class="es-fx-btn" data-es-fx="' + escapeHtml(descKey(desc)) + '" title="在公式编辑器中打开 ' + escapeHtml(addr) + '">fx</button></td>';
+  }
+
+  // v65：汇总区语义上不适用的格（Total 的目标 / 电流、平均电流行的时长 / 耗电）置灰只读：
+  // 仍展示其值（如平均电流自动值），但不提供点击编辑与 fx 入口，A1 引用照旧可用。
+  function disabledCellHtml(ev, model, desc, digits) {
+    const addr = E.addressOf(model, desc);
+    const raw = getRaw(model, desc);
+    const r = ev.result(desc);
+    const isFormula = String(raw).trim().charAt(0) === '=';
+    const showTextError = !r.ok && (isFormula || r.error !== '#VALUE!');
+    const text = !r.ok ? (showTextError ? r.error : String(raw).trim()) : (r.empty ? '—' : fmt(r.value, digits === undefined ? 2 : digits));
+    return '<td class="es-disabled-cell" data-es-cell="' + escapeHtml(descKey(desc)) + '" aria-disabled="true"'
+      + ' title="' + escapeHtml((addr ? '地址 ' + addr + '：' : '') + '该格不参与本行口径，仅作展示，不可编辑') + '">'
+      + '<span class="es-cell-text' + (showTextError ? ' es-cell-text-error' : '') + '">' + escapeHtml(text) + '</span></td>';
   }
 
   // B 目标电流（v62）：只读镜像该行场景电流；不提供 fx / 编辑入口，公式引用 B2 得到同一数值
@@ -3169,31 +3208,6 @@
       + '" title="地址 ' + addr + '：本模型自由电流（数字 / 文字 / = 公式），留空恢复场景共享电流">'
       + '<span class="es-cell-text' + (showTextError ? ' es-cell-text-error' : '') + '">' + escapeHtml(text) + '</span>'
       + '<button type="button" class="es-fx-btn" data-es-fx="' + escapeHtml(descKey(desc)) + '" title="编辑电流 ' + addr + '">fx</button></td>';
-  }
-
-  // 平均电流格（v63 取消合并）：只占「时长列」一个物理格（D/G/J…），地址就是该格；foot.avg 留空时显示自动值
-  function avgCellHtml(ev, model, col) {
-    const desc = { kind: 'foot', colId: col.id, t: 'avg' };
-    const raw = getRaw(model, desc);
-    const trimmed = String(raw || '').trim();
-    const addr = E.addressOf(model, desc);
-    if (trimmed === '') {
-      const auto = ev.stats[col.id] ? ev.stats[col.id].avgCurrent : null;
-      const text = auto === null || auto === undefined ? '—' : fmt(auto, 2);
-      return '<td class="es-stat-mah es-formula-cell es-editable-cell es-avg-auto" data-es-cell="'
-        + escapeHtml(descKey(desc)) + '" title="地址 ' + escapeHtml(addr) + '：平均电流（自动 = 总耗电 ÷ 总时长），点击可改写为固定值或公式，留空恢复自动">'
-        + '<span class="es-cell-text es-avg-auto-text">' + escapeHtml(text) + '</span>'
-        + '<button type="button" class="es-fx-btn" data-es-fx="' + escapeHtml(descKey(desc)) + '" title="自定义平均电流">fx</button></td>';
-    }
-    const r = ev.result(desc);
-    const isFormula = trimmed.charAt(0) === '=';
-    const showTextError = !r.ok && (isFormula || r.error !== '#VALUE!');
-    const cls = 'es-stat-mah es-formula-cell es-editable-cell' + (isFormula ? ' is-formula' : '') + (showTextError ? ' is-error' : '');
-    const text = !r.ok ? (showTextError ? r.error : trimmed) : (r.empty ? '—' : fmt(r.value, 2));
-    return '<td class="' + cls + '" data-es-cell="' + escapeHtml(descKey(desc))
-      + '" title="地址 ' + escapeHtml(addr) + '：自定义平均电流，点击编辑（数字、文字或 = 公式），清空则恢复自动">'
-      + '<span class="es-cell-text' + (showTextError ? ' es-cell-text-error' : '') + '">' + escapeHtml(text) + '</span>'
-      + '<button type="button" class="es-fx-btn" data-es-fx="' + escapeHtml(descKey(desc)) + '" title="编辑平均电流">fx</button></td>';
   }
 
   function renderModelBody(project, model) {
@@ -3298,38 +3312,41 @@
         + nameCell + targetCellHtml(ev, model, row) + currentCellHtml(ev, model, row, rowIndex) + cells + '</tr>';
     }).join('');
 
-    // tfoot（v63 起汇总区彻底取消合并单元格）：
-    //   A 标签 / B 目标列公式格 / C 电流列公式格，然后每个模块按「时长列 + 耗电列 + 备注列」三个独立格
-    //   Total：时长列 = SUM(本列时长)、耗电列 = SUM(本列耗电)
-    //   平均电流 / Typ / Min：时长列 = 该行结果（平均电流 / 模型续航时长），耗电列 = 各自独立的空白公式格（E/H/K…）
+    // tfoot（v65）：A 标签 / B 目标列 / C 电流列 + 各模块格
+    //   Total：B/C 置灰只读；时长列 = SUM(本列时长)、耗电列 = SUM(本列耗电)
+    //   平均电流：时长 / 耗电两格置灰只读（时长格显示自动平均电流）
+    //   Typ / Min：时长 + 耗电合并成一格显示该行结果，备注列独立
     const footerLabel = (rowKey) => formulaCellHtml(ev, model, { kind: 'footerLabel', rowKey }, 2);
     const footerTarget = (rowKey) => formulaCellHtml(ev, model, { kind: 'footerTarget', rowKey }, 2);
     const footerCurrent = (rowKey) => formulaCellHtml(ev, model, { kind: 'footerCurrent', rowKey }, 2);
     const statHead = (rowKey) => footerLabel(rowKey) + footerTarget(rowKey) + footerCurrent(rowKey);
-    const blankCell = (col, t) => formulaCellHtml(ev, model, { kind: 'foot', colId: col.id, t: t }, 2);
 
     const totalRowHtml = '<tr class="es-stat-row"><th class="es-excel-rownum">' + E.totalRowNumber(model) + '</th>'
-      + statHead('total')
+      + footerLabel('total')
+      // v65：Total 行只统计时长 / 耗电，目标列与电流列无汇总口径 → 置灰只读
+      + disabledCellHtml(ev, model, { kind: 'footerTarget', rowKey: 'total' }, 2)
+      + disabledCellHtml(ev, model, { kind: 'footerCurrent', rowKey: 'total' }, 2)
       + model.columns.map((col) => formulaCellHtml(ev, model, { kind: 'foot', colId: col.id, t: 'td' }, 2)
         + formulaCellHtml(ev, model, { kind: 'foot', colId: col.id, t: 'tm' }, 2)
         + footerNoteCell(model, col, 'noteTotal')).join('') + '</tr>';
 
     const avgRow = '<tr class="es-stat-row es-stat-auto"><th class="es-excel-rownum">' + E.avgRowNumber(model) + '</th>'
       + statHead('avg')
-      + model.columns.map((col) => avgCellHtml(ev, model, col)
-        + blankCell(col, 'blankAvg')
+      // v65：平均电流行的时长 / 耗电两列无对应口径 → 置灰只读（时长格仍显示自动平均电流）
+      + model.columns.map((col) => disabledCellHtml(ev, model, { kind: 'foot', colId: col.id, t: 'avg' }, 2)
+        + disabledCellHtml(ev, model, { kind: 'foot', colId: col.id, t: 'blankAvg' }, 2)
         + footerNoteCell(model, col, 'noteAvg')).join('') + '</tr>';
 
-    const douRow = (rowKey, valueType, noteType, blankType) => '<tr class="es-stat-row"><th class="es-excel-rownum">'
+    // v65：Typ / Min 行把「时长 + 耗电」两列合并成一个结果格（colspan=2），备注列不变
+    const douRow = (rowKey, valueType, noteType) => '<tr class="es-stat-row"><th class="es-excel-rownum">'
       + E.footerRowNumber(model, rowKey) + '</th>'
       + statHead(rowKey)
-      + model.columns.map((col) => formulaCellHtml(ev, model, { kind: 'foot', colId: col.id, t: valueType }, 2)
-        + blankCell(col, blankType)
+      + model.columns.map((col) => formulaCellHtml(ev, model, { kind: 'foot', colId: col.id, t: valueType }, 2, 2)
         + footerNoteCell(model, col, noteType)).join('') + '</tr>';
 
     const totals = totalRowHtml + avgRow
-      + douRow('douTyp', 'douTyp', 'noteTyp', 'blankTyp')
-      + douRow('douMin', 'douMin', 'noteMin', 'blankMin');
+      + douRow('douTyp', 'douTyp', 'noteTyp')
+      + douRow('douMin', 'douMin', 'noteMin');
 
     const rowHeightBtn = (key, label) => '<button type="button" class="es-mini-btn es-rowh-btn'
       + (layout.rowHeight === key ? ' is-on' : '') + '" data-es-row-h="' + key + '">' + label + '</button>';
@@ -3642,7 +3659,8 @@
         const labelCell = target.closest('[data-es-label-edit]');
         if (labelCell) { event.stopPropagation(); beginRowLabelEdit(model, labelCell.dataset.esLabelEdit, labelCell); return; }
         const cell = target.closest('[data-es-cell]');
-        if (cell) {
+        // v65：置灰格（Total 目标/电流、平均电流行时长/耗电）不响应点击编辑
+        if (cell && !cell.classList.contains('es-disabled-cell')) {
           const desc = parseDesc(cell.dataset.esCell);
           if (desc) beginCellEdit(project, model, desc, cell);
         }
