@@ -22,8 +22,8 @@
     <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700;800&display=swap" rel="stylesheet" />
     <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined" rel="stylesheet" />
     <script src="https://cdn.tailwindcss.com"></script>
-    <link rel="stylesheet" href="./style.css?v=20261201b" />
-    <link rel="stylesheet" href="./endurance.css?v=20261201b" />
+    <link rel="stylesheet" href="./style.css?v=20261201c" />
+    <link rel="stylesheet" href="./endurance.css?v=20261201c" />
   </head>
   <body>
     <div class="page-bg"></div>
@@ -94,6 +94,26 @@
         <div class="mt-5 flex gap-3">
           <button id="templateRenameConfirmBtn" class="flex-1 rounded-2xl bg-indigo-600 text-white py-3 font-bold hover:bg-indigo-700 transition-colors">保存名称</button>
           <button id="templateRenameCancelBtn" class="flex-1 rounded-2xl bg-slate-100 text-slate-700 py-3 font-bold hover:bg-slate-200 transition-colors">稍后再说</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 新建项目：先命名，再展开拆解模板详细信息 -->
+    <div id="builderNameModal" class="modal-overlay hidden">
+      <div class="modal-content rounded-3xl p-8">
+        <h2 class="text-2xl font-bold text-slate-900 flex items-center gap-2">
+          <span class="material-symbols-outlined text-indigo-600">create_new_folder</span>
+          新建项目
+        </h2>
+        <p class="mt-3 text-slate-600 leading-7">
+          先为这个项目起个名字，确认后再进入采样通道梳理、拆解模板与配置文件生成。
+          这个名字会作为模板文件名和配置文件项目名的默认值。
+        </p>
+        <input id="builderNameInput" type="text" placeholder="例如：DoraG_量产版" autocomplete="off" class="mt-4 w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 outline-none focus:border-indigo-400 focus:ring-4 focus:ring-indigo-100" />
+        <div id="builderNameError" class="mt-3 text-sm text-red-600 hidden">项目名称不能为空。</div>
+        <div class="mt-5 flex gap-3">
+          <button id="builderNameConfirmBtn" class="flex-1 rounded-2xl bg-indigo-600 text-white py-3 font-bold hover:bg-indigo-700 transition-colors">确认并继续</button>
+          <button id="builderNameCancelBtn" class="flex-1 rounded-2xl bg-slate-100 text-slate-700 py-3 font-bold hover:bg-slate-200 transition-colors">取消</button>
         </div>
       </div>
     </div>
@@ -552,8 +572,9 @@
             <div class="auto-gen-panel">
               <div class="auto-gen-form">
                 <div class="auto-gen-field">
-                  <label for="autoGenProjectName">项目名称</label>
-                  <input id="autoGenProjectName" type="text" placeholder="例如：DoraG_量产版（留空则使用「新项目」）" autocomplete="off" />
+                  <label for="autoGenProjectName">项目名称 <i class="config-gen-required">*</i></label>
+                  <input id="autoGenProjectName" type="text" placeholder="例如：DoraG_量产版" autocomplete="off" required aria-required="true" />
+                  <small id="autoGenProjectError" class="auto-gen-field-error hidden">请先填写项目名称，它会作为模板文件名。</small>
                 </div>
                 <button id="autoGenBtn" type="button" class="auto-gen-btn" disabled>
                   <span class="material-symbols-outlined">auto_awesome</span>
@@ -1238,9 +1259,9 @@
     <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.1/dist/chartjs-plugin-zoom.min.js"></script>
     <script src="./config.js?v=2026100124"></script>
     <script src="./supabase-auth.js?v=2026100124"></script>
-    <script src="./app.js?v=20261201b"></script>
-    <script src="./formula.js?v=20261201b"></script>
-    <script src="./endurance.js?v=20261201b"></script>
+    <script src="./app.js?v=20261201c"></script>
+    <script src="./formula.js?v=20261201c"></script>
+    <script src="./endurance.js?v=20261201c"></script>
     <script>
       if ('serviceWorker' in navigator) {
         window.addEventListener('load', () => {

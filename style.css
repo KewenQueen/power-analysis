@@ -3421,6 +3421,20 @@ body.is-admin .dpdb-admin-action { display: inline-flex !important; }
   border-color: #f59e0b;
   box-shadow: 0 0 0 3px rgba(245, 158, 11, .15);
 }
+/* v72：项目名称必填的错误态 */
+.auto-gen-field input.is-invalid {
+  border-color: #ef4444;
+  background: #fef2f2;
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, .12);
+}
+.auto-gen-field-error {
+  display: block;
+  margin-top: .25rem;
+  color: #b91c1c;
+  font-size: .6rem;
+  font-weight: 700;
+}
+.auto-gen-field-error.hidden { display: none; }
 .auto-gen-btn {
   display: inline-flex;
   align-items: center;

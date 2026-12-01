@@ -3685,6 +3685,84 @@ function closeTemplateRenameModal() {
   if (els.templateRenameError) els.templateRenameError.classList.add('hidden');
 }
 
+// ---------- v72：新建项目先命名，确认后再展开「新建项目拆解模板」详细信息 ----------
+// 这个名字会作为「拆解模板自动生成 → 项目名称」「配置文件生成 → 项目名称」的默认值；
+// 平台 / Target、卡位号等其他参数保持为空，只留 placeholder 示例由用户自己填。
+let builderProjectName = '';
+
+function openBuilderNameModal() {
+  const modal = document.getElementById('builderNameModal');
+  const input = document.getElementById('builderNameInput');
+  const error = document.getElementById('builderNameError');
+  if (!modal) return;
+  if (input) {
+    input.value = '';
+    input.classList.remove('is-invalid');
+  }
+  if (error) error.classList.add('hidden');
+  modal.classList.remove('hidden');
+  setTimeout(() => { if (input) input.focus({ preventScroll: true }); }, 30);
+}
+
+function closeBuilderNameModal() {
+  const modal = document.getElementById('builderNameModal');
+  if (modal) modal.classList.add('hidden');
+}
+
+function applyBuilderProjectName(name) {
+  const clean = String(name == null ? '' : name).trim();
+  if (!clean) return;
+  builderProjectName = clean;
+  // 拆解模板自动生成：项目名称默认 = 新项目名
+  const autoInput = document.getElementById('autoGenProjectName');
+  if (autoInput) {
+    autoInput.value = clean;
+    autoInput.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  // 配置文件生成：项目名称默认 = 新项目名；平台 / 卡位号清空，只展示 placeholder 示例
+  const projectInput = document.getElementById('configGenProject');
+  if (projectInput) {
+    projectInput.value = clean;
+    projectInput.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  const platformInput = document.getElementById('configGenPlatform');
+  if (platformInput) {
+    platformInput.value = '';
+    platformInput.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  Array.from(document.querySelectorAll('#configGenSerialFields input[data-chip]')).forEach((input) => {
+    if (input.value === '') return;
+    input.value = '';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  // 新项目不继承上一个项目的生成结果：各区块收到事件后自行清空卡片与徽标
+  window.dispatchEvent(new CustomEvent('builder-project-change', { detail: { name: clean } }));
+}
+
+function submitBuilderName() {
+  const input = document.getElementById('builderNameInput');
+  const error = document.getElementById('builderNameError');
+  const name = String((input && input.value) || '').trim();
+  if (!name) {
+    if (error) error.classList.remove('hidden');
+    if (input) {
+      input.classList.add('is-invalid');
+      input.focus({ preventScroll: true });
+    }
+    return;
+  }
+  if (error) error.classList.add('hidden');
+  if (input) input.classList.remove('is-invalid');
+  applyBuilderProjectName(name);
+  closeBuilderNameModal();
+  const disclosure = document.getElementById('templateBuilderDisclosure');
+  if (disclosure) {
+    disclosure.open = true;
+    const section = disclosure.querySelector('.template-builder-collapsible-body') || disclosure;
+    try { section.scrollIntoView({ block: 'start', behavior: 'smooth' }); } catch { section.scrollIntoView(); }
+  }
+}
+
 function openTemplateRenameModal({ id, currentName, afterUpload = false, fileName = '' }) {
   state.templateRenameContext = { id, afterUpload, fileName };
   if (els.templateRenameDesc) {
@@ -5965,10 +6043,45 @@ function bindEvents() {
     button.addEventListener('click', closeFeaturePage);
   });
   if (els.templateBuilderDisclosure) {
+    // v72：展开前先命名；已命名（本次会话）后恢复正常展开 / 收起
+    const builderSummary = els.templateBuilderDisclosure.querySelector('summary');
+    if (builderSummary) {
+      builderSummary.addEventListener('click', (event) => {
+        if (builderProjectName || els.templateBuilderDisclosure.open) return;
+        event.preventDefault();
+        openBuilderNameModal();
+      });
+    }
     els.templateBuilderDisclosure.addEventListener('toggle', async () => {
       if (els.templateBuilderDisclosure.open && els.templateBuilderBody && !state.templateBuilder.ready) await initTemplateBuilder();
     });
   }
+
+  // v72：新建项目命名弹窗
+  (function initBuilderNameModal() {
+    const modal = document.getElementById('builderNameModal');
+    if (!modal) return;
+    const input = document.getElementById('builderNameInput');
+    const confirmBtn = document.getElementById('builderNameConfirmBtn');
+    const cancelBtn = document.getElementById('builderNameCancelBtn');
+    if (confirmBtn) confirmBtn.addEventListener('click', submitBuilderName);
+    if (cancelBtn) cancelBtn.addEventListener('click', closeBuilderNameModal);
+    modal.addEventListener('click', (event) => {
+      if (event.target === modal) closeBuilderNameModal();
+    });
+    if (input) {
+      input.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter') return;
+        event.preventDefault();
+        submitBuilderName();
+      });
+      input.addEventListener('input', () => {
+        input.classList.remove('is-invalid');
+        const error = document.getElementById('builderNameError');
+        if (error) error.classList.add('hidden');
+      });
+    }
+  })();
   if (els.samplingChannelLocalFile) {
     // The real handler lives in the sampling-channel block below (it needs the
     // column resolver + row renderer). Keep this guard only to surface the file name.
@@ -8073,6 +8186,14 @@ function bindEvents() {
       renderAutoGen();
     }
 
+    // v72：项目名称必填的错误态（红框 + 提示），输入即清除
+    function setAutoGenNameInvalid(invalid) {
+      const input = document.getElementById('autoGenProjectName');
+      const error = document.getElementById('autoGenProjectError');
+      if (input) input.classList.toggle('is-invalid', !!invalid);
+      if (error) error.classList.toggle('hidden', !invalid);
+    }
+
     async function handleAutoGenClick() {
       const rows = state.samplingChannelOnlineRows
         .filter((row) => Object.keys(row).some((key) => scText(row, key) !== ''));
@@ -8087,6 +8208,13 @@ function bindEvents() {
       const button = document.getElementById('autoGenBtn');
       const projectNameInput = document.getElementById('autoGenProjectName');
       const projectName = String((projectNameInput && projectNameInput.value) || '').trim();
+      // v72：项目名称必填（由新建项目弹窗默认带入），留空直接拦下并高亮，不再回退「新项目」
+      if (!projectName) {
+        setAutoGenNameInvalid(true);
+        if (projectNameInput) projectNameInput.focus({ preventScroll: true });
+        return;
+      }
+      setAutoGenNameInvalid(false);
       const originalLabel = button ? button.innerHTML : '';
       if (button) {
         button.disabled = true;
@@ -8136,6 +8264,24 @@ function bindEvents() {
       }
       const button = document.getElementById('autoGenBtn');
       if (button) button.addEventListener('click', handleAutoGenClick);
+      if (projectNameInput) {
+        projectNameInput.addEventListener('input', () => setAutoGenNameInvalid(false));
+      }
+      // 新建项目：名称默认带入，并清掉上一个项目留下的生成结果
+      window.addEventListener('builder-project-change', (event) => {
+        const name = String((event.detail && event.detail.name) || '');
+        autoGenDone = false;
+        autoGenError = '';
+        if (autoGenFile && autoGenFile.url) {
+          try { URL.revokeObjectURL(autoGenFile.url); } catch { /* ignore */ }
+        }
+        autoGenFile = null;
+        if (projectNameInput) projectNameInput.value = name;
+        setAutoGenNameInvalid(false);
+        renderAutoGen();
+        updateAutoGenAvailability();
+        try { localStorage.setItem(AUTO_GEN_PROJECT_KEY, name); } catch { /* ignore */ }
+      });
       // 生成结果卡片上的「下载 XLSX」由用户主动点击才下载
       const resultBox = document.getElementById('autoGenResult');
       if (resultBox) {
@@ -8922,6 +9068,34 @@ function bindEvents() {
       if (genBtn) genBtn.addEventListener('click', handleConfigGenGenerate);
       if (allBtn) allBtn.addEventListener('click', downloadAllConfigGenFiles);
       if (resultBox) resultBox.addEventListener('click', handleConfigGenResultClick);
+      // v72：新建项目 → 项目名称默认带入，平台 / 卡位号清空（只留 placeholder 示例），
+      // 同时清掉上一个项目的生成结果与缓存参数
+      window.addEventListener('builder-project-change', (event) => {
+        const nextName = String((event.detail && event.detail.name) || '');
+        const projectInput = document.getElementById('configGenProject');
+        if (projectInput) projectInput.value = nextName;
+        const platformInput = document.getElementById('configGenPlatform');
+        if (platformInput) platformInput.value = '';
+        Array.from(document.querySelectorAll('#configGenSerialFields .config-gen-field')).forEach((wrap) => wrap.classList.remove('is-invalid'));
+        Object.keys(configGenSerials || {}).forEach((chip) => { delete configGenSerials[chip]; });
+        configGenLegacySerial = '';
+        if (typeof syncConfigGenSerialFields === 'function') syncConfigGenSerialFields();
+        configGenState = { busy: false, files: [], packageJson: '', meta: null };
+        if (resultBox) {
+          resultBox.innerHTML = '';
+          resultBox.classList.add('hidden');
+        }
+        if (allBtn) allBtn.classList.add('hidden');
+        const badge = document.getElementById('configGenBadge');
+        if (badge) {
+          badge.textContent = state.samplingChannelOnlineRows.length ? '可生成' : '待生成';
+          badge.classList.toggle('is-ready', state.samplingChannelOnlineRows.length > 0);
+          badge.classList.remove('is-done');
+        }
+        clearConfigGenParamError();
+        persistConfigGenOptions(collectConfigGenOptions());
+        updateConfigGenAvailability();
+      });
       // 静态必填项一旦补上就撤掉红框；全部填完隐藏汇总提示，并实时保存
       CONFIG_GEN_REQUIRED_FIELDS.forEach((field) => {
         const input = document.getElementById(field.id);
