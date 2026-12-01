@@ -8035,7 +8035,7 @@ function bindEvents() {
           + '<span class="material-symbols-outlined">download</span>下载 XLSX</button>'
           + '</div></div></div>');
         parts.push('<p class="auto-gen-download-hint"><span class="material-symbols-outlined">info</span>'
-          + '文件已生成但<b>不会自动下载</b>，确认无误后点「下载 XLSX」保存到本地；页面刷新后需重新生成。</p>');
+          + '<span>文件已生成但<b>不会自动下载</b>，确认无误后点「下载 XLSX」保存到本地；页面刷新后需重新生成。</span></p>');
       }
       if (!parts.length) {
         box.classList.add('hidden');
