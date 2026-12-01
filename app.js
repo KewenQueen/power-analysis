@@ -7019,6 +7019,8 @@ function bindEvents() {
         renderChannelPreview();
         updateSamplingChannelSectionBadge();
         updateAutoGenAvailability();
+        // 通道数据变了：已生成的文件还在，但标记为「通道已变化，建议重新生成」
+        if (typeof renderAutoGen === 'function') renderAutoGen();
       }, delay);
     }
 
@@ -7195,11 +7197,14 @@ function bindEvents() {
     // 写文件：SheetJS 社区版（xlsx@0.18.5）不写样式，所以样式导出走 ExcelJS；
     // 读取/解析仍然用 SheetJS 与 xlsx-populate。这里把 buildBreakdownWorkbook 产出的
     // 工作表（含 st 样式描述、!merges、!cols、!rows、!freeze）翻译成 ExcelJS 工作簿。
-    async function scWriteWorkbookWithStyle(workbook, fileName) {
+    // v70：只负责把工作簿渲染成 xlsx Blob 并返回，不再自动触发下载（下载由用户点按钮主动发起）
+    async function scBuildWorkbookBlob(workbook) {
       const Library = typeof ExcelJS !== 'undefined' ? ExcelJS : null;
       if (!Library || !Library.Workbook) {
-        XLSX.writeFile(workbook, fileName, { compression: true });
-        return { styled: false, size: 0 };
+        // 没有 ExcelJS 时退回 SheetJS 的二进制输出（样式会丢失，但内容完整）
+        const buffer = XLSX.write(workbook, { bookType: 'xlsx', type: 'array', compression: true });
+        const plainBlob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+        return { styled: false, size: plainBlob.size, blob: plainBlob };
       }
       const SC_THIN = { style: 'thin' };
       const toExcelStyle = (st) => {
@@ -7276,15 +7281,7 @@ function bindEvents() {
 
       const buffer = await out.xlsx.writeBuffer();
       const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = fileName;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 5000);
-      return { styled: true, size: blob.size };
+      return { styled: true, size: blob.size, blob: blob };
     }
 
     function buildQepmSheetAoa(channelNames) {
@@ -7995,26 +7992,85 @@ function bindEvents() {
       if (typeof updateConfigGenAvailability === 'function') updateConfigGenAvailability();
     }
 
-    function showAutoGenResult(fileName, channelCount, sizeText) {
+    // v70：生成模板后不再自动下载，改为在下方渲染「生成结果文件卡片」，由用户点「下载 XLSX」
+    // 交互与「配置文件生成」保持一致（同样复用 .config-file-* 卡片样式）
+    let autoGenFile = null;
+    let autoGenError = '';
+
+    function autoGenTimeText(ts) {
+      const d = new Date(ts || Date.now());
+      const pad = (x) => String(x).padStart(2, '0');
+      return pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+    }
+
+    function renderAutoGen() {
       const box = document.getElementById('autoGenResult');
       if (!box) return;
-      autoGenDone = true;
+      const parts = [];
+      if (autoGenError) {
+        parts.push('<div class="config-gen-error"><span class="material-symbols-outlined">error</span>'
+          + escapeHtml(autoGenError) + '</div>');
+      }
+      if (autoGenFile) {
+        const validCount = state.samplingChannelOnlineRows
+          .filter((row) => Object.keys(row).some((key) => scText(row, key) !== '')).length;
+        const stale = validCount !== autoGenFile.channelCount;
+        parts.push('<div class="config-gen-summary">'
+          + '<span class="config-gen-stat"><b>1</b> 个模板文件</span>'
+          + '<span class="config-gen-stat"><b>' + autoGenFile.channelCount + '</b> 条通道</span>'
+          + '<span class="config-gen-stat"><b>' + BREAKDOWN_SHEET_NAMES.length + '</b> 个 Sheet</span>'
+          + (autoGenFile.sizeText ? '<span class="config-gen-stat">' + escapeHtml(autoGenFile.sizeText) + '</span>' : '')
+          + (stale ? '<span class="config-gen-stat is-warn"><b>通道已变化</b> 建议重新生成</span>' : '')
+          + '</div>');
+        parts.push('<div class="config-file-list">'
+          + '<article class="config-file-card">'
+          + '<div class="config-file-head">'
+          + '<span class="config-file-icon"><span class="material-symbols-outlined">table_view</span></span>'
+          + '<div class="config-file-title">'
+          + '<strong>' + escapeHtml(autoGenFile.fileName) + '</strong>'
+          + '<small>' + escapeHtml(autoGenFile.detail) + ' · 生成于 ' + escapeHtml(autoGenTimeText(autoGenFile.at)) + '</small>'
+          + '</div></div>'
+          + '<div class="config-file-actions">'
+          + '<button type="button" class="config-file-download" data-auto-gen-action="download">'
+          + '<span class="material-symbols-outlined">download</span>下载 XLSX</button>'
+          + '</div></div></div>');
+        parts.push('<p class="auto-gen-download-hint"><span class="material-symbols-outlined">info</span>'
+          + '文件已生成但<b>不会自动下载</b>，确认无误后点「下载 XLSX」保存到本地；页面刷新后需重新生成。</p>');
+      }
+      if (!parts.length) {
+        box.classList.add('hidden');
+        box.innerHTML = '';
+        return;
+      }
       box.classList.remove('hidden');
-      box.classList.remove('is-error');
-      box.innerHTML = '<span class="material-symbols-outlined">download_done</span>'
-        + '<div class="auto-gen-result-body">'
-        + '<strong>已生成：' + escapeHtml(fileName) + '</strong>'
-        + '<small>' + channelCount + ' 条通道 · ' + BREAKDOWN_SHEET_NAMES.length + ' 个 Sheet · 统计与效率公式已写入 · ' + escapeHtml(sizeText || '') + '</small>'
-        + '</div>';
+      box.innerHTML = parts.join('');
+    }
+
+    function downloadAutoGenFile() {
+      if (!autoGenFile || !autoGenFile.url) return;
+      const link = document.createElement('a');
+      link.href = autoGenFile.url;
+      link.download = autoGenFile.fileName;
+      link.rel = 'noopener';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    }
+
+    function setAutoGenFile(result) {
+      // 旧文件对象不再使用，先释放，避免内存里堆积多份 xlsx
+      if (autoGenFile && autoGenFile.url) {
+        try { URL.revokeObjectURL(autoGenFile.url); } catch { /* ignore */ }
+      }
+      autoGenFile = result;
+      autoGenDone = true;
+      autoGenError = '';
+      renderAutoGen();
     }
 
     function showAutoGenError(message) {
-      const box = document.getElementById('autoGenResult');
-      if (!box) return;
-      box.classList.remove('hidden');
-      box.classList.add('is-error');
-      box.innerHTML = '<span class="material-symbols-outlined">error</span>'
-        + '<div class="auto-gen-result-body"><strong>生成失败</strong><small>' + escapeHtml(message || '未知错误') + '</small></div>';
+      autoGenError = message || '未知错误';
+      renderAutoGen();
     }
 
     async function handleAutoGenClick() {
@@ -8039,16 +8095,27 @@ function bindEvents() {
       try {
         const workbook = buildBreakdownWorkbook(rows, projectName);
         const fileName = scFileName(projectName);
-        // SheetJS 社区版写不出样式，统一走 xlsx-populate 才能还原模板的合并/配色/列宽/冻结
-        const writeResult = await scWriteWorkbookWithStyle(workbook, fileName);
+        // SheetJS 社区版写不出样式，统一走 ExcelJS 还原模板的合并/配色/列宽/冻结
+        const writeResult = await scBuildWorkbookBlob(workbook);
         try { localStorage.setItem(AUTO_GEN_PROJECT_KEY, projectName); } catch { /* ignore */ }
-        const sizeText = (writeResult && writeResult.size ? Math.max(1, Math.round(writeResult.size / 1024)) + ' KB · ' : '')
-          + (writeResult && writeResult.styled ? '已还原模板格式（合并单元格 / 配色 / 列宽 / 冻结窗格）' : '样式未写入（xlsx-populate 未加载）');
-        showAutoGenResult(fileName, rows.length, sizeText);
+        const sizeKb = writeResult && writeResult.size ? Math.max(1, Math.round(writeResult.size / 1024)) + ' KB' : '';
+        const styleText = writeResult && writeResult.styled
+          ? '已还原模板格式（合并单元格 / 配色 / 列宽 / 冻结窗格）'
+          : '样式未写入（ExcelJS 未加载，仅内容可用）';
+        setAutoGenFile({
+          fileName: fileName,
+          channelCount: rows.length,
+          sizeText: sizeKb,
+          detail: rows.length + ' 条通道 · ' + BREAKDOWN_SHEET_NAMES.length + ' 个 Sheet · 统计与效率公式已写入 · ' + styleText,
+          blob: writeResult && writeResult.blob ? writeResult.blob : null,
+          url: writeResult && writeResult.blob ? URL.createObjectURL(writeResult.blob) : '',
+          styled: !!(writeResult && writeResult.styled),
+          at: Date.now(),
+        });
       } catch (error) {
         console.error(error);
+        // 与「配置文件生成」一致：错误就地展示，不弹窗打断
         showAutoGenError(error && error.message ? error.message : '未知错误');
-        alert('拆解模板生成失败：\n' + (error && error.message ? error.message : '未知错误'));
       } finally {
         if (button) {
           button.innerHTML = originalLabel;
@@ -8069,6 +8136,15 @@ function bindEvents() {
       }
       const button = document.getElementById('autoGenBtn');
       if (button) button.addEventListener('click', handleAutoGenClick);
+      // 生成结果卡片上的「下载 XLSX」由用户主动点击才下载
+      const resultBox = document.getElementById('autoGenResult');
+      if (resultBox) {
+        resultBox.addEventListener('click', (event) => {
+          const trigger = event.target.closest('[data-auto-gen-action]');
+          if (!trigger) return;
+          if (trigger.dataset.autoGenAction === 'download') downloadAutoGenFile();
+        });
+      }
       updateAutoGenAvailability();
     })();
 
