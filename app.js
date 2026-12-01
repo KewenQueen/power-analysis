@@ -3735,8 +3735,8 @@ function applyBuilderProjectName(name) {
     input.value = '';
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
-  // 新项目不继承上一个项目的生成结果：各区块收到事件后自行清空卡片与徽标
-  window.dispatchEvent(new CustomEvent('builder-project-change', { detail: { name: clean } }));
+  // 新项目不继承上一个项目的生成结果 / 缓存：各区块收到事件后自行清空卡片、徽标与通道缓存
+  window.dispatchEvent(new CustomEvent('builder-project-change', { detail: { name: clean, resetChannels: true } }));
 }
 
 function submitBuilderName() {
@@ -9190,6 +9190,18 @@ function bindEvents() {
     // Button handlers
     if (els.samplingChannelOnlineAddRow) els.samplingChannelOnlineAddRow.addEventListener('click', addSamplingChannelOnlineRow);
     if (els.samplingChannelOnlineClear) els.samplingChannelOnlineClear.addEventListener('click', clearSamplingChannelOnlineRows);
+
+    // v73：新建项目 → 不继承上一个项目的采样通道缓存（内存里的行 + localStorage 草稿一起清空）
+    window.addEventListener('builder-project-change', (event) => {
+      const detail = event.detail || {};
+      if (!detail.resetChannels) return;
+      state.samplingChannelOnlineRows = [];
+      clearSamplingChannelOnlineCache();
+      renderAllSamplingChannelOnlineRows();
+      const badge = document.getElementById('samplingChannelSectionBadge');
+      if (badge) badge.textContent = '待录入';
+      updateSamplingChannelSectionBadge();
+    });
 
     // Export dropdown
     const exportMainBtn = document.getElementById('samplingChannelOnlineExportCSV');
