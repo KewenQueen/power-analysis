@@ -22,8 +22,8 @@
     <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700;800&display=swap" rel="stylesheet" />
     <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined" rel="stylesheet" />
     <script src="https://cdn.tailwindcss.com"></script>
-    <link rel="stylesheet" href="./style.css?v=20261202b" />
-    <link rel="stylesheet" href="./endurance.css?v=20261202b" />
+    <link rel="stylesheet" href="./style.css?v=20261202c" />
+    <link rel="stylesheet" href="./endurance.css?v=20261202c" />
   </head>
   <body>
     <div class="page-bg"></div>
@@ -417,6 +417,16 @@
           </summary>
           <div class="template-builder-collapsible-body">
             <div class="panel rounded-3xl p-5 template-builder-section">
+          <!-- v76：多项目并存 —— 项目切换 / 新建项目 -->
+          <div class="builder-project-bar">
+            <span class="builder-project-bar-icon"><span class="material-symbols-outlined">folder_open</span></span>
+            <label class="builder-project-bar-label" for="builderProjectSelect">当前项目</label>
+            <select id="builderProjectSelect" class="builder-project-select" aria-label="切换到其他新建项目"></select>
+            <button id="builderProjectNewBtn" type="button" class="builder-project-new">
+              <span class="material-symbols-outlined">add</span>新建项目
+            </button>
+            <span id="builderProjectCount" class="builder-project-count"></span>
+          </div>
           <section class="sampling-channel-section" aria-labelledby="samplingChannelTitle">
             <div class="sampling-channel-heading">
               <div>
@@ -1269,9 +1279,9 @@
     <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.1/dist/chartjs-plugin-zoom.min.js"></script>
     <script src="./config.js?v=2026100124"></script>
     <script src="./supabase-auth.js?v=2026100124"></script>
-    <script src="./app.js?v=20261202b"></script>
-    <script src="./formula.js?v=20261202b"></script>
-    <script src="./endurance.js?v=20261202b"></script>
+    <script src="./app.js?v=20261202c"></script>
+    <script src="./formula.js?v=20261202c"></script>
+    <script src="./endurance.js?v=20261202c"></script>
     <script>
       if ('serviceWorker' in navigator) {
         window.addEventListener('load', () => {

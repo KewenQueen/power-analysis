@@ -95,6 +95,211 @@ function templateKindOf(item) {
   return kind === TEMPLATE_KIND_DISASSEMBLY || kind === TEMPLATE_KIND_CONFIG ? kind : '';
 }
 
+// ---------- v76：多个新建项目并存 ----------
+// 当前项目的数据仍然存在原来那两个全局草稿 key 里（保持既有逻辑不变），
+// 其余项目按 ID 存在 builder_projects_v1；切换时先快照当前项目再载入目标项目。
+const BUILDER_PROJECTS_KEY = 'builder_projects_v1';
+
+function readBuilderProjectsStore() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(BUILDER_PROJECTS_KEY) || '{}');
+    if (!raw || typeof raw !== 'object') return { activeId: '', items: {} };
+    return {
+      activeId: String(raw.activeId || ''),
+      items: raw.items && typeof raw.items === 'object' ? raw.items : {},
+    };
+  } catch (error) {
+    return { activeId: '', items: {} };
+  }
+}
+
+function writeBuilderProjectsStore(store) {
+  try {
+    localStorage.setItem(BUILDER_PROJECTS_KEY, JSON.stringify(store || { activeId: '', items: {} }));
+  } catch (error) { /* ignore quota */ }
+}
+
+function newBuilderProjectId() {
+  return 'bp_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+}
+
+function readStoredChannelRows() {
+  try {
+    const value = JSON.parse(localStorage.getItem('sampling_channel_online_draft_v1') || '[]');
+    return Array.isArray(value) ? value : [];
+  } catch (error) { return []; }
+}
+
+function readStoredConfigOptions() {
+  try {
+    const value = JSON.parse(localStorage.getItem('qepm_config_gen_options_v1') || 'null');
+    return value && typeof value === 'object' ? value : {};
+  } catch (error) { return {}; }
+}
+
+// 把当前正在编辑的项目写回项目表（切换、新建、保存产物前调用）
+// 注意：调用方必须在修改 builderProjectName / builderEditing 之前调用，
+// 否则会把新项目的名称和上下文写进上一个项目。
+function snapshotActiveBuilderProject() {
+  const store = ensureBuilderProject();
+  const activeId = store.activeId;
+  if (!activeId || !store.items[activeId]) return store;
+  const channels = Array.isArray(state.samplingChannelOnlineRows)
+    ? state.samplingChannelOnlineRows.map((row) => Object.assign({}, row))
+    : readStoredChannelRows();
+  store.items[activeId] = Object.assign({}, store.items[activeId], {
+    name: builderProjectName || store.items[activeId].name || '',
+    channels: channels,
+    config: readStoredConfigOptions(),
+    editing: {
+      disassembly: builderEditing ? Object.assign({}, builderEditing) : null,
+      config: configBuilderEditing ? Object.assign({}, configBuilderEditing) : null,
+    },
+    updatedAt: Date.now(),
+  });
+  writeBuilderProjectsStore(store);
+  return store;
+}
+
+// 取当前项目表：项目只由「命名弹窗」创建，这里不会凭空造项目。
+// 有名无项目的情况下不要伪造一个「未命名项目」，否则 v72 的「首次展开先命名」
+// 会被跳过，还会在项目栏里多出一条无处可删的空项目。
+function ensureBuilderProject() {
+  return readBuilderProjectsStore();
+}
+
+// 当前是否已经有一个真实存在的项目（决定展开时要不要先弹命名窗口）
+function hasActiveBuilderProject() {
+  const store = readBuilderProjectsStore();
+  return Boolean(store.activeId && store.items[store.activeId]);
+}
+
+function activeBuilderProjectId() {
+  const store = ensureBuilderProject();
+  return store.activeId || '';
+}
+
+function builderProjectList(store) {
+  const s = store || readBuilderProjectsStore();
+  return Object.keys(s.items)
+    .map((id) => s.items[id])
+    .filter(Boolean)
+    .sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+}
+
+function renderBuilderProjectBar() {
+  const select = document.getElementById('builderProjectSelect');
+  if (!select) return;
+  const store = ensureBuilderProject();
+  const items = builderProjectList(store);
+  if (!items.length) {
+    select.innerHTML = '<option value="">未命名项目</option>';
+  } else {
+    select.innerHTML = items.map((item) => (
+      '<option value="' + escapeHtml(item.id) + '"' + (item.id === store.activeId ? ' selected' : '') + '>'
+      + escapeHtml(item.name || '未命名项目') + '</option>'
+    )).join('');
+  }
+  const count = document.getElementById('builderProjectCount');
+  if (count) count.textContent = items.length ? items.length + ' 个项目' : '';
+}
+
+// 刷新后恢复「当前项目」的身份与两类产物的编辑上下文（它们只存在项目表里）
+function initActiveBuilderProject() {
+  const store = readBuilderProjectsStore();
+  const item = store.activeId ? store.items[store.activeId] : null;
+  if (item) {
+    if (!builderProjectName && item.name) builderProjectName = item.name;
+    const editing = item.editing || {};
+    if (!builderEditing && editing.disassembly) builderEditing = Object.assign({}, editing.disassembly);
+    if (!configBuilderEditing && editing.config) configBuilderEditing = Object.assign({}, editing.config);
+  }
+  if (!builderProjectName) {
+    try {
+      const saved = String(localStorage.getItem('sampling_channel_project_name_v1') || '').trim();
+      if (saved) builderProjectName = saved;
+    } catch (error) { /* ignore */ }
+  }
+}
+
+// 新建项目记录（数据清空由 builder-project-change 事件负责）
+// 调用方必须先 snapshotActiveBuilderProject()：这里只追加新项目，不能再快照，
+// 否则会把新名称 / 已清空的上下文写回上一个项目。
+function registerNewBuilderProject(name) {
+  const store = readBuilderProjectsStore();
+  const id = newBuilderProjectId();
+  store.items[id] = {
+    id: id,
+    name: name,
+    channels: [],
+    config: { project: name, platform: '', serials: {}, dab: 'spmv4' },
+    editing: { disassembly: null, config: null },
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+  store.activeId = id;
+  writeBuilderProjectsStore(store);
+  renderBuilderProjectBar();
+}
+
+// 「继续编辑」某个已保存模板时，把它归属的项目设为当前项目（没有就补建），
+// 保证后续再次保存仍落在同一个项目文件夹里
+function adoptBuilderProject(projectId, name, source, artifact, editingRecord) {
+  // 调用方需在改写 builderEditing/configBuilderEditing 之前完成 snapshot，
+  // 这里只负责把目标项目设为当前项目并同步它的数据
+  const store = readBuilderProjectsStore();
+  let id = projectId || '';
+  if (!id) id = newBuilderProjectId();
+  const existing = store.items[id] || {
+    id: id,
+    createdAt: Date.now(),
+    editing: { disassembly: null, config: null },
+  };
+  const editing = Object.assign({ disassembly: null, config: null }, existing.editing || {});
+  editing[artifact] = editingRecord || null;
+  store.items[id] = Object.assign({}, existing, {
+    id: id,
+    name: name,
+    channels: (source && source.channels) || [],
+    config: (source && source.config) || {},
+    editing: editing,
+    updatedAt: Date.now(),
+  });
+  store.activeId = id;
+  writeBuilderProjectsStore(store);
+  renderBuilderProjectBar();
+  return id;
+}
+
+// 切换项目：先快照当前项目，再把目标项目写进全局草稿并重建界面
+function switchBuilderProject(targetId) {
+  const store = snapshotActiveBuilderProject();
+  const target = store.items[targetId];
+  if (!target) return;
+  try {
+    localStorage.setItem('sampling_channel_online_draft_v1', JSON.stringify(target.channels || []));
+    localStorage.setItem('qepm_config_gen_options_v1', JSON.stringify(target.config || {}));
+    localStorage.setItem('sampling_channel_project_name_v1', target.name || '');
+  } catch (error) { /* ignore */ }
+  store.activeId = targetId;
+  writeBuilderProjectsStore(store);
+  builderProjectName = target.name || builderProjectName;
+  const editing = target.editing || {};
+  builderEditing = editing.disassembly ? Object.assign({}, editing.disassembly) : null;
+  configBuilderEditing = editing.config ? Object.assign({}, editing.config) : null;
+  window.dispatchEvent(new CustomEvent('builder-project-load', {
+    detail: {
+      name: builderProjectName,
+      channels: target.channels || [],
+      config: target.config || {},
+      switched: true,
+    },
+  }));
+  renderBuilderProjectBar();
+  renderAutoGenEditHint();
+  renderConfigGenEditHint();
+}
+
 function isDisassemblyTemplate(item) {
   return templateKindOf(item) === TEMPLATE_KIND_DISASSEMBLY;
 }
@@ -105,6 +310,24 @@ function isConfigTemplate(item) {
 
 function isBuilderTemplate(item) {
   return Boolean(templateKindOf(item));
+}
+
+// 列表分页单位：拆解模板 / 配置文件按项目聚合成一个文件夹入口，其它模板一条一个入口
+function builderTemplateGroupKey(item) {
+  return item.projectId || ('name:' + (item.name || ''));
+}
+
+function templateListEntryCount(items) {
+  const seen = new Set();
+  let count = 0;
+  (items || []).forEach((item) => {
+    if (!isBuilderTemplate(item)) { count += 1; return; }
+    const key = builderTemplateGroupKey(item);
+    if (seen.has(key)) return;
+    seen.add(key);
+    count += 1;
+  });
+  return Math.max(1, Math.ceil(count / TEMPLATE_PAGE_SIZE));
 }
 
 function templateKindLabel(item) {
@@ -267,6 +490,7 @@ function normalizeTemplateRow(rec) {
     createdBy: rec.user_id || '',
     updatedBy: payload.updated_by || '',
     kind: payload.kind || rec.kind || '',
+    projectId: payload.project_id || rec.projectId || '',
     data: payload,
   };
 }
@@ -315,11 +539,12 @@ const templateApi = {
     if (!base64) throw new Error('模板文件内容为空');
     return { buffer: base64ToArrayBuffer(base64), version: record.version, updatedAt: record.updatedAt, contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
   },
-  async upload({ file, name, fileName, version, kind }) {
+  async upload({ file, name, fileName, version, kind, projectId }) {
     if (!window.powerAuth.isAdmin()) throw new Error('只有管理员可以上传模板');
     // v74：拆解模板保存时可按项目版本号写入，并带上类型标记
     const nextVersion = Number(version) > 0 ? Math.floor(Number(version)) : 1;
     const nextKind = kind || '';
+    const nextProjectId = projectId || '';
     if (isStandaloneAdminMode()) {
       const buffer = await file.arrayBuffer();
       const now = new Date().toISOString();
@@ -331,11 +556,12 @@ const templateApi = {
         sizeBytes: buffer.byteLength,
         version: nextVersion,
         kind: nextKind,
+        projectId: nextProjectId,
         createdAt: now,
         updatedAt: now,
         createdBy: 'standalone-admin',
         updatedBy: 'standalone-admin',
-        data: nextKind ? { kind: nextKind } : {},
+        data: nextKind ? { kind: nextKind, project_id: nextProjectId } : {},
       };
       await storeLocalTemplateBuffer(record, buffer);
       writeLocalTemplateMetadata([record, ...readLocalTemplateMetadata()]);
@@ -346,6 +572,7 @@ const templateApi = {
     const buffer = await file.arrayBuffer();
     const payload = { base64: arrayBufferToBase64(buffer), file_name: fileName || file.name, size_bytes: buffer.byteLength, version: nextVersion, updated_at: new Date().toISOString(), updated_by: user.email };
     if (nextKind) payload.kind = nextKind;
+    if (nextProjectId) payload.project_id = nextProjectId;
     const { data, error } = await client.from('templates').insert({ user_id: user.id, name, project: name, data: payload }).select().single();
     if (error) throw error;
     return normalizeTemplateRow(data);
@@ -433,6 +660,9 @@ function clearTransientCaches() {
       'qepm_config_gen_options_v1',
       // v74：拆解模板的可编辑源数据（保存到项目模板管理后可继续编辑），属于用户数据
       'builder_project_sources_v1',
+      // v76：多个新建项目的项目表 + 当前项目名，刷新后必须还在，否则项目会丢
+      'builder_projects_v1',
+      'sampling_channel_project_name_v1',
       // 续航/功耗现状：项目、电池参数、场景电流台账与 DOU 续航模型
       'endurance_status_v1',
       // 续航 DOU 网格布局偏好（自定义列宽 / 行高），刷新后需保留
@@ -583,6 +813,8 @@ const state = {
 
   activeProject: null,
   isAdmin: false,
+  // v76：项目模板管理里按项目分组的文件夹折叠状态 { [groupKey]: true }
+  templateGroupCollapsed: {},
 
   // CSV column-search & chart states
   csvSearchKeyword: '',
@@ -3546,6 +3778,8 @@ async function refreshTemplateList() {
     updatedBy: rec.updatedBy || '',
     // v74：保留模板类型，列表/详情据此区分拆解模板与分析模板
     kind: rec.kind || (rec.data && rec.data.kind) || '',
+    // v76：同一个项目保存的多个产物按 projectId 归到同一文件夹
+    projectId: rec.projectId || (rec.data && rec.data.project_id) || '',
     source: 'server',
   }));
 
@@ -3583,6 +3817,55 @@ async function refreshTemplateList() {
   }
 }
 
+function renderTemplateRowHtml(item, options) {
+  const opts = options || {};
+  const isActive = state.activeProject && state.activeProject.id === item.id;
+  const by = item.updatedBy ? ` · 由 ${escapeHtml(item.updatedBy)}` : '';
+  // v74：拆解模板 / 配置文件与分析模板在列表里区分开，避免把生成物当分析模板「使用」
+  const isDisassembly = isDisassemblyTemplate(item);
+  const isConfig = isConfigTemplate(item);
+  const isBuilder = isDisassembly || isConfig;
+  const source = getBuilderSource(item.id);
+  const version = Number(item.version) || 1;
+  const builderSources = opts.sources || readBuilderSources();
+  const canResume = Boolean(source) && (!source.rootId
+    || latestBuilderVersionOfRoot(source.rootId, builderSources) === (Number(source.version) || version));
+  const kindBadge = isBuilder && !opts.insideGroup
+    ? `<span class="template-kind-badge${isConfig ? ' is-config' : ''}">${templateKindLabel(item)} · v${version}</span>`
+    : '';
+  const title = opts.insideGroup
+    ? `<span class="template-kind-badge${isConfig ? ' is-config' : ''}">${templateKindLabel(item)} · v${version}</span>`
+    : escapeHtml(item.name) + kindBadge;
+  const actions = isBuilder
+    ? (canResume
+      ? `<button class="template-btn template-btn-primary template-btn-sm" data-action="resume" data-id="${item.id}">继续编辑</button>`
+      : '<span class="template-kind-archived">历史版本</span>')
+      + `<button class="template-btn template-btn-secondary template-btn-sm" data-action="detail" data-id="${item.id}" title="进入详情（下载 / 删除）">
+          <span class="material-symbols-outlined text-sm">chevron_right</span>
+        </button>`
+    : `<button class="template-btn template-btn-primary template-btn-sm" data-action="use" data-id="${item.id}">使用</button>
+        <button class="template-btn template-btn-secondary template-btn-sm" data-action="detail" data-id="${item.id}" title="进入详情（下载 / 上传 / 删除）">
+          <span class="material-symbols-outlined text-sm">chevron_right</span>
+        </button>`;
+  return `
+    <div class="template-item ${isActive ? 'template-item-active' : ''}" data-id="${item.id}" data-role="row">
+      <div class="ti-main">
+        <span class="material-symbols-outlined ${isConfig ? 'text-sky-600' : (isDisassembly ? 'text-indigo-600' : 'text-emerald-600')}" style="font-size:18px">${isConfig ? 'folder_zip' : (isDisassembly ? 'table_view' : 'description')}</span>
+        <div class="min-w-0 flex-1">
+          <div class="ti-name">
+            ${title}
+            ${isActive ? '<span class="active-badge">当前使用</span>' : ''}
+          </div>
+          <div class="ti-meta">${escapeHtml(item.fileName)} · ${formatSize(item.size)} · ${formatTime(item.updatedAt)}${by}</div>
+        </div>
+      </div>
+      <div class="ti-actions">
+        ${actions}
+      </div>
+    </div>`;
+}
+
+// v76：同一个项目保存的拆解模板 / 配置文件归到一个文件夹
 function renderTemplateListPage() {
   const items = state.templateItems;
   if (!items.length) {
@@ -3597,51 +3880,55 @@ function renderTemplateListPage() {
     return;
   }
 
-  const totalPages = Math.max(1, Math.ceil(items.length / TEMPLATE_PAGE_SIZE));
-  const page = state.templatePage;
-  const start = (page - 1) * TEMPLATE_PAGE_SIZE;
-  const pageItems = items.slice(start, start + TEMPLATE_PAGE_SIZE);
-
+  // 拆解模板 / 配置文件按项目（projectId，缺失时退化为项目名）聚合，其它模板保持平铺
   const builderSources = readBuilderSources();
-  els.templateList.innerHTML = pageItems.map((item) => {
-    const isActive = state.activeProject && state.activeProject.id === item.id;
-    const by = item.updatedBy ? ` · 由 ${escapeHtml(item.updatedBy)}` : '';
-    // v74：拆解模板与分析模板在列表里区分开，避免把 8 Sheet 拆解模板当分析模板「使用」
-    const isDisassembly = isDisassemblyTemplate(item);
-    const isConfig = isConfigTemplate(item);
-    const isBuilder = isDisassembly || isConfig;
-    const source = getBuilderSource(item.id);
-    const version = Number(item.version) || 1;
-    const canResume = Boolean(source) && (!source.rootId || latestBuilderVersionOfRoot(source.rootId, builderSources) === (Number(source.version) || version));
-    const kindBadge = isBuilder
-      ? `<span class="template-kind-badge${isConfig ? ' is-config' : ''}">${templateKindLabel(item)} · v${version}</span>`
-      : '';
-    const actions = isBuilder
-      ? (canResume
-        ? `<button class="template-btn template-btn-primary template-btn-sm" data-action="resume" data-id="${item.id}">继续编辑</button>`
-        : '<span class="template-kind-archived">历史版本</span>')
-        + `<button class="template-btn template-btn-secondary template-btn-sm" data-action="detail" data-id="${item.id}" title="进入详情（下载 / 删除）">
-            <span class="material-symbols-outlined text-sm">chevron_right</span>
-          </button>`
-      : `<button class="template-btn template-btn-primary template-btn-sm" data-action="use" data-id="${item.id}">使用</button>
-          <button class="template-btn template-btn-secondary template-btn-sm" data-action="detail" data-id="${item.id}" title="进入详情（下载 / 上传 / 删除）">
-            <span class="material-symbols-outlined text-sm">chevron_right</span>
-          </button>`;
+  const groups = new Map();
+  const entries = [];
+  items.forEach((item) => {
+    if (!isBuilderTemplate(item)) {
+      entries.push({ type: 'item', item: item });
+      return;
+    }
+    const key = builderTemplateGroupKey(item);
+    if (!groups.has(key)) {
+      const group = { key: key, name: item.name || '未命名项目', items: [], projectId: item.projectId || '' };
+      groups.set(key, group);
+      entries.push({ type: 'group', key: key });
+    }
+    groups.get(key).items.push(item);
+  });
+
+  const totalPages = Math.max(1, Math.ceil(entries.length / TEMPLATE_PAGE_SIZE));
+  const page = Math.min(state.templatePage, totalPages);
+  // 分组后「页码」按文件夹 / 平铺入口算，和文件条数不同，夹紧结果要写回 state，
+  // 否则翻页按钮会拿着越界的旧页码原地打转
+  state.templatePage = page;
+  const start = (page - 1) * TEMPLATE_PAGE_SIZE;
+  const pageEntries = entries.slice(start, start + TEMPLATE_PAGE_SIZE);
+
+  state.templateGroupCollapsed = state.templateGroupCollapsed || {};
+  els.templateList.innerHTML = pageEntries.map((entry) => {
+    if (entry.type === 'item') return renderTemplateRowHtml(entry.item, { sources: builderSources });
+    const group = groups.get(entry.key);
+    const collapsed = Boolean(state.templateGroupCollapsed[entry.key]);
+    const count = group.items.length;
+    const summary = group.items
+      .map((it) => templateKindLabel(it) + ' v' + (Number(it.version) || 1))
+      .join(' · ');
+    const latest = group.items.reduce((max, it) => Math.max(max, Number(it.updatedAt) || 0), 0);
     return `
-      <div class="template-item ${isActive ? 'template-item-active' : ''}" data-id="${item.id}" data-role="row">
-        <div class="ti-main">
-          <span class="material-symbols-outlined ${isConfig ? 'text-sky-600' : (isDisassembly ? 'text-indigo-600' : 'text-emerald-600')}" style="font-size:18px">${isConfig ? 'folder_zip' : (isDisassembly ? 'table_view' : 'description')}</span>
-          <div class="min-w-0 flex-1">
-            <div class="ti-name">
-              ${escapeHtml(item.name)}
-              ${kindBadge}
-              ${isActive ? '<span class="active-badge">当前使用</span>' : ''}
-            </div>
-            <div class="ti-meta">${escapeHtml(item.fileName)} · ${formatSize(item.size)} · ${formatTime(item.updatedAt)}${by}</div>
-          </div>
-        </div>
-        <div class="ti-actions">
-          ${actions}
+      <div class="template-project-group" data-group-key="${escapeHtml(group.key)}">
+        <button type="button" class="template-project-group-head${collapsed ? ' is-collapsed' : ''}"
+          data-action="toggle-group" data-group-key="${escapeHtml(group.key)}" aria-expanded="${collapsed ? 'false' : 'true'}">
+          <span class="material-symbols-outlined tpg-icon">${collapsed ? 'folder' : 'folder_open'}</span>
+          <span class="tpg-name">${escapeHtml(group.name)}</span>
+          <span class="tpg-count">${count} 个文件</span>
+          <span class="tpg-summary">${escapeHtml(summary)}</span>
+          <span class="tpg-time">${formatTime(latest)}</span>
+          <span class="material-symbols-outlined tpg-chevron">${collapsed ? 'chevron_right' : 'expand_more'}</span>
+        </button>
+        <div class="template-project-group-body${collapsed ? ' hidden' : ''}">
+          ${group.items.map((item) => renderTemplateRowHtml(item, { insideGroup: true, sources: builderSources })).join('')}
         </div>
       </div>`;
   }).join('');
@@ -3972,6 +4259,8 @@ function resumeBuilderFromTemplate(templateId) {
   const version = Number(source.version) || (record ? Number(record.version) || 1 : 1);
   const name = source.name || (record && record.name) || '';
   const artifact = source.artifact === TEMPLATE_KIND_CONFIG ? TEMPLATE_KIND_CONFIG : TEMPLATE_KIND_DISASSEMBLY;
+  // 先把当前项目存起来，再切换编辑上下文，避免把目标项目的状态写进上一个项目
+  snapshotActiveBuilderProject();
   builderProjectName = name;
   if (artifact === TEMPLATE_KIND_CONFIG) {
     builderEditing = null;
@@ -3990,6 +4279,14 @@ function resumeBuilderFromTemplate(templateId) {
       name: name,
     };
   }
+  // v76：归属到同一个项目文件夹，后续保存继续沿用该项目的 projectId
+  adoptBuilderProject(
+    source.projectId || (record && record.projectId) || '',
+    name,
+    source,
+    artifact,
+    artifact === TEMPLATE_KIND_CONFIG ? configBuilderEditing : builderEditing,
+  );
   window.dispatchEvent(new CustomEvent('builder-project-load', {
     detail: {
       name: name,
@@ -4034,12 +4331,17 @@ function closeBuilderNameModal() {
 function applyBuilderProjectName(name) {
   const clean = String(name == null ? '' : name).trim();
   if (!clean) return;
+  // v76：先把「上一个项目」以它自己的名称 / 通道 / 配置 / 编辑上下文存好，
+  // 再切换到新项目，避免把新项目的名称写进旧项目（多项目并存）——顺序不能换。
+  snapshotActiveBuilderProject();
   builderProjectName = clean;
   // v74：走命名弹窗就是一次全新项目，清掉「继续编辑」上下文，保存从 v1 开始
   builderEditing = null;
   configBuilderEditing = null;
   renderAutoGenEditHint();
   renderConfigGenEditHint();
+  // v76：登记成一个独立项目，支持多项目并存
+  registerNewBuilderProject(clean);
   // 拆解模板自动生成：项目名称默认 = 新项目名
   const autoInput = document.getElementById('autoGenProjectName');
   if (autoInput) {
@@ -4154,6 +4456,7 @@ async function saveTemplate(file, projectName, opts = {}) {
       fileName: file.name,
       version: opts.version,
       kind: opts.kind,
+      projectId: opts.projectId,
     });
   return {
     id: record.id,
@@ -6338,6 +6641,14 @@ function bindEvents() {
       event.stopPropagation();
       const id = btn.dataset.id;
       const action = btn.dataset.action;
+      // v76：项目文件夹展开 / 收起
+      if (action === 'toggle-group') {
+        const key = btn.dataset.groupKey;
+        state.templateGroupCollapsed = state.templateGroupCollapsed || {};
+        state.templateGroupCollapsed[key] = !state.templateGroupCollapsed[key];
+        renderTemplateListPage();
+        return;
+      }
       if (action === 'use') useTemplate(id);
       else if (action === 'resume') resumeBuilderFromTemplate(id);
       else if (action === 'detail') { state.templateDetailId = id; switchTemplateView('detail'); }
@@ -6381,8 +6692,10 @@ function bindEvents() {
     // v72：展开前先命名；已命名（本次会话）后恢复正常展开 / 收起
     const builderSummary = els.templateBuilderDisclosure.querySelector('summary');
     if (builderSummary) {
+      // v72：展开前先命名；已经有当前项目（本次会话命名的，或刷新前留下的）就直接展开
       builderSummary.addEventListener('click', (event) => {
-        if (builderProjectName || els.templateBuilderDisclosure.open) return;
+        if (els.templateBuilderDisclosure.open) return;
+        if (hasActiveBuilderProject()) return;
         event.preventDefault();
         openBuilderNameModal();
       });
@@ -6401,6 +6714,20 @@ function bindEvents() {
     const cancelBtn = document.getElementById('builderNameCancelBtn');
     if (confirmBtn) confirmBtn.addEventListener('click', submitBuilderName);
     if (cancelBtn) cancelBtn.addEventListener('click', closeBuilderNameModal);
+    // v76：项目切换 / 新建项目
+    const projectSelect = document.getElementById('builderProjectSelect');
+    if (projectSelect) {
+      projectSelect.addEventListener('change', () => switchBuilderProject(projectSelect.value));
+    }
+    const projectNewBtn = document.getElementById('builderProjectNewBtn');
+    if (projectNewBtn) {
+      projectNewBtn.addEventListener('click', () => openBuilderNameModal());
+    }
+    ensureBuilderProject();
+    initActiveBuilderProject();
+    renderBuilderProjectBar();
+    renderAutoGenEditHint();
+    renderConfigGenEditHint();
     modal.addEventListener('click', (event) => {
       if (event.target === modal) closeBuilderNameModal();
     });
@@ -8543,9 +8870,11 @@ function bindEvents() {
         const file = new File([autoGenFile.blob], autoGenFile.fileName, {
           type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         });
+        const projectId = activeBuilderProjectId();
         const record = await saveTemplate(file, name, {
           version: version,
           kind: TEMPLATE_KIND_DISASSEMBLY,
+          projectId: projectId,
         });
         const savedVersion = Number(record.version) || version;
         // 源数据（通道行 + 生成参数）按模板 ID 落本地，供「继续编辑」还原
@@ -8553,6 +8882,7 @@ function bindEvents() {
           name: name,
           version: savedVersion,
           artifact: TEMPLATE_KIND_DISASSEMBLY,
+          projectId: projectId,
           rootId: builderEditing && builderEditing.rootId ? builderEditing.rootId : record.id,
           channels: state.samplingChannelOnlineRows.map((row) => Object.assign({}, row)),
           config: typeof collectConfigGenOptions === 'function' ? collectConfigGenOptions() : {},
@@ -8565,6 +8895,7 @@ function bindEvents() {
           name: name,
         };
         autoGenSaved = { id: record.id, name: name, version: savedVersion, at: Date.now() };
+        snapshotActiveBuilderProject();
         renderAutoGenEditHint();
         renderAutoGen();
         await refreshTemplateList();
@@ -9397,11 +9728,17 @@ function bindEvents() {
         const fileName = project.replace(/[\\/:*?"<>|\s]+/g, '_') + '_配置文件.zip';
         const version = nextConfigSaveVersion();
         const file = new File([zipBlob], fileName, { type: 'application/zip' });
-        const record = await saveTemplate(file, project, { version: version, kind: TEMPLATE_KIND_CONFIG });
+        const projectId = activeBuilderProjectId();
+        const record = await saveTemplate(file, project, {
+          version: version,
+          kind: TEMPLATE_KIND_CONFIG,
+          projectId: projectId,
+        });
         const savedVersion = Number(record.version) || version;
         putBuilderSource(record.id, {
           name: project,
           version: savedVersion,
+          projectId: projectId,
           rootId: configBuilderEditing && configBuilderEditing.rootId ? configBuilderEditing.rootId : record.id,
           artifact: TEMPLATE_KIND_CONFIG,
           channels: (state.samplingChannelOnlineRows || []).map((row) => Object.assign({}, row)),
@@ -9416,6 +9753,7 @@ function bindEvents() {
           name: project,
         };
         configGenSaved = { id: record.id, name: project, version: savedVersion, at: Date.now() };
+        snapshotActiveBuilderProject();
         renderConfigGenSaveButton();
         renderConfigGenEditHint();
         renderConfigGenResult({ files: files, plan: configGenState.plan || { chips: [], skipped: [] } });
@@ -10287,7 +10625,7 @@ function bindEvents() {
 
   els.templatePrevBtn.addEventListener('click', () => { if (state.templatePage > 1) { state.templatePage -= 1; renderTemplateListPage(); } });
   els.templateNextBtn.addEventListener('click', () => {
-    const totalPages = Math.max(1, Math.ceil(state.templateItems.length / TEMPLATE_PAGE_SIZE));
+    const totalPages = templateListEntryCount(state.templateItems);
     if (state.templatePage < totalPages) { state.templatePage += 1; renderTemplateListPage(); }
   });
 

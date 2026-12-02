@@ -2694,6 +2694,77 @@ body.col-resizing {
   vertical-align: middle;
 }
 .template-kind-badge.is-config { border-color: #bae6fd; background: #e0f2fe; color: #0369a1; }
+/* v76：多项目并存的项目栏 + 项目模板管理的项目文件夹 */
+.builder-project-bar {
+  display: flex;
+  align-items: center;
+  gap: .45rem;
+  flex-wrap: wrap;
+  margin-bottom: .7rem;
+  padding: .5rem .6rem;
+  border: 1px solid #dbe3ef;
+  border-radius: .7rem;
+  background: #f8fafc;
+}
+.builder-project-bar-icon { display: grid; place-items: center; width: 26px; height: 26px; border-radius: .45rem; background: #eef2ff; color: #4338ca; }
+.builder-project-bar-icon .material-symbols-outlined { font-size: 1rem; }
+.builder-project-bar-label { color: #475569; font-size: .65rem; font-weight: 800; }
+.builder-project-select {
+  min-width: 180px;
+  max-width: 320px;
+  padding: .32rem .5rem;
+  border: 1px solid #cbd5e1;
+  border-radius: .45rem;
+  background: #fff;
+  color: #1e293b;
+  font-size: .68rem;
+  font-weight: 700;
+}
+.builder-project-new {
+  display: inline-flex;
+  align-items: center;
+  gap: .2rem;
+  padding: .3rem .55rem;
+  border-radius: .45rem;
+  border: 1px solid #c7d2fe;
+  background: #eef2ff;
+  color: #3730a3;
+  font-size: .62rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+.builder-project-new:hover { background: #e0e7ff; }
+.builder-project-new .material-symbols-outlined { font-size: .95rem; }
+.builder-project-count { margin-left: auto; color: #94a3b8; font-size: .6rem; font-weight: 700; }
+
+.template-project-group {
+  border: 1px solid #dbe3ef;
+  border-radius: .75rem;
+  background: #fff;
+  margin-bottom: .5rem;
+  overflow: hidden;
+}
+.template-project-group-head {
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+  width: 100%;
+  padding: .5rem .6rem;
+  border: 0;
+  background: #f8fafc;
+  cursor: pointer;
+  text-align: left;
+}
+.template-project-group-head:hover { background: #f1f5f9; }
+.tpg-icon { font-size: 1.05rem; color: #4338ca; }
+.tpg-name { font-size: .72rem; font-weight: 800; color: #1e293b; }
+.tpg-count { padding: .05rem .35rem; border-radius: .35rem; background: #eef2ff; color: #3730a3; font-size: .55rem; font-weight: 800; }
+.tpg-summary { color: #64748b; font-size: .58rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tpg-time { margin-left: auto; color: #94a3b8; font-size: .55rem; white-space: nowrap; }
+.tpg-chevron { font-size: 1rem; color: #94a3b8; }
+.template-project-group-body { display: grid; gap: .35rem; padding: .45rem .5rem .55rem; }
+.template-project-group-body.hidden { display: none; }
+.template-project-group-body .template-item { margin: 0; }
 .template-kind-archived {
   display: inline-flex;
   align-items: center;
