@@ -22,8 +22,8 @@
     <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700;800&display=swap" rel="stylesheet" />
     <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined" rel="stylesheet" />
     <script src="https://cdn.tailwindcss.com"></script>
-    <link rel="stylesheet" href="./style.css?v=20261202a" />
-    <link rel="stylesheet" href="./endurance.css?v=20261202a" />
+    <link rel="stylesheet" href="./style.css?v=20261202b" />
+    <link rel="stylesheet" href="./endurance.css?v=20261202b" />
   </head>
   <body>
     <div class="page-bg"></div>
@@ -625,6 +625,8 @@
               通道数据与上方「采样通道梳理」共用，请在该区块导入本地文档或在线录入通道
             </p>
 
+            <p id="configGenEditHint" class="auto-gen-edit-hint hidden"></p>
+
             <!-- 生成参数（项目 / 平台 / DAB 必填；卡位号在下方按识别到的 SPM 芯片分别填写） -->
             <div class="config-gen-params">
               <label class="config-gen-field" for="configGenProject">
@@ -685,6 +687,10 @@
               <button id="configGenDownloadAll" type="button" class="template-btn template-btn-secondary hidden">
                 <span class="material-symbols-outlined text-sm">folder_zip</span>
                 打包下载全部
+              </button>
+              <button id="configGenSaveToLibrary" type="button" class="template-btn template-btn-primary hidden" title="把本次生成的配置文件保存到项目模板管理（仅管理员）">
+                <span class="material-symbols-outlined text-sm">cloud_upload</span>
+                保存到项目模板管理
               </button>
             </div>
             <p id="configGenHint" class="config-gen-hint">
@@ -1263,9 +1269,9 @@
     <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.1/dist/chartjs-plugin-zoom.min.js"></script>
     <script src="./config.js?v=2026100124"></script>
     <script src="./supabase-auth.js?v=2026100124"></script>
-    <script src="./app.js?v=20261202a"></script>
-    <script src="./formula.js?v=20261202a"></script>
-    <script src="./endurance.js?v=20261202a"></script>
+    <script src="./app.js?v=20261202b"></script>
+    <script src="./formula.js?v=20261202b"></script>
+    <script src="./endurance.js?v=20261202b"></script>
     <script>
       if ('serviceWorker' in navigator) {
         window.addEventListener('load', () => {

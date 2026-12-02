@@ -2693,6 +2693,7 @@ body.col-resizing {
   font-weight: 800;
   vertical-align: middle;
 }
+.template-kind-badge.is-config { border-color: #bae6fd; background: #e0f2fe; color: #0369a1; }
 .template-kind-archived {
   display: inline-flex;
   align-items: center;

@@ -36,6 +36,8 @@ function writeLocalTemplateMetadata(items) {
 // 这里按模板 ID 另存一份源数据，供「继续编辑」还原采样通道与生成参数。
 const BUILDER_SOURCE_KEY = 'builder_project_sources_v1';
 const TEMPLATE_KIND_DISASSEMBLY = 'disassembly';
+// v75：配置文件（QEPM conf 包）同样可以保存进项目模板管理
+const TEMPLATE_KIND_CONFIG = 'config';
 
 function readBuilderSources() {
   try {
@@ -87,10 +89,118 @@ function latestBuilderVersionOfRoot(rootId, sources) {
   return latest || 1;
 }
 
+function templateKindOf(item) {
+  if (!item) return '';
+  const kind = item.kind || (item.data && item.data.kind) || '';
+  return kind === TEMPLATE_KIND_DISASSEMBLY || kind === TEMPLATE_KIND_CONFIG ? kind : '';
+}
+
 function isDisassemblyTemplate(item) {
-  if (!item) return false;
-  if (item.kind === TEMPLATE_KIND_DISASSEMBLY) return true;
-  return Boolean(item.data && item.data.kind === TEMPLATE_KIND_DISASSEMBLY);
+  return templateKindOf(item) === TEMPLATE_KIND_DISASSEMBLY;
+}
+
+function isConfigTemplate(item) {
+  return templateKindOf(item) === TEMPLATE_KIND_CONFIG;
+}
+
+function isBuilderTemplate(item) {
+  return Boolean(templateKindOf(item));
+}
+
+function templateKindLabel(item) {
+  const kind = templateKindOf(item);
+  if (kind === TEMPLATE_KIND_DISASSEMBLY) return '拆解模板';
+  if (kind === TEMPLATE_KIND_CONFIG) return '配置文件';
+  return '';
+}
+
+// ---------- v75：store-only ZIP（无第三方依赖），用于把多个 .conf + 包 JSON 存成一条模板记录 ----------
+function crc32Bytes(bytes) {
+  let table = crc32Bytes._table;
+  if (!table) {
+    table = new Uint32Array(256);
+    for (let n = 0; n < 256; n += 1) {
+      let c = n;
+      for (let k = 0; k < 8; k += 1) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+      table[n] = c >>> 0;
+    }
+    crc32Bytes._table = table;
+  }
+  let crc = 0xFFFFFFFF;
+  for (let i = 0; i < bytes.length; i += 1) crc = table[(crc ^ bytes[i]) & 0xFF] ^ (crc >>> 8);
+  return (crc ^ 0xFFFFFFFF) >>> 0;
+}
+
+function buildZipBlob(files) {
+  const encoder = new TextEncoder();
+  const entries = (files || []).map((file) => {
+    const nameBytes = encoder.encode(String(file.name || 'file.txt'));
+    const data = typeof file.content === 'string'
+      ? encoder.encode(file.content)
+      : new Uint8Array(file.content || []);
+    return { nameBytes, data, crc: crc32Bytes(data) };
+  });
+  const now = new Date();
+  const dosTime = ((now.getHours() << 11) | (now.getMinutes() << 5) | Math.floor(now.getSeconds() / 2)) & 0xFFFF;
+  const dosDate = (((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate()) & 0xFFFF;
+  let localSize = 0;
+  let centralSize = 0;
+  entries.forEach((entry) => {
+    localSize += 30 + entry.nameBytes.length + entry.data.length;
+    centralSize += 46 + entry.nameBytes.length;
+  });
+  const buffer = new Uint8Array(localSize + centralSize + 22);
+  const view = new DataView(buffer.buffer);
+  let offset = 0;
+  const central = [];
+  entries.forEach((entry) => {
+    const start = offset;
+    view.setUint32(offset, 0x04034b50, true); offset += 4;
+    view.setUint16(offset, 20, true); offset += 2;
+    view.setUint16(offset, 0x0800, true); offset += 2; // UTF-8 文件名
+    view.setUint16(offset, 0, true); offset += 2;      // 存储（不压缩）
+    view.setUint16(offset, dosTime, true); offset += 2;
+    view.setUint16(offset, dosDate, true); offset += 2;
+    view.setUint32(offset, entry.crc, true); offset += 4;
+    view.setUint32(offset, entry.data.length, true); offset += 4;
+    view.setUint32(offset, entry.data.length, true); offset += 4;
+    view.setUint16(offset, entry.nameBytes.length, true); offset += 2;
+    view.setUint16(offset, 0, true); offset += 2;
+    buffer.set(entry.nameBytes, offset); offset += entry.nameBytes.length;
+    buffer.set(entry.data, offset); offset += entry.data.length;
+    central.push({ entry, start });
+  });
+  const centralStart = offset;
+  central.forEach(({ entry, start }) => {
+    view.setUint32(offset, 0x02014b50, true); offset += 4;
+    view.setUint16(offset, 20, true); offset += 2;
+    view.setUint16(offset, 20, true); offset += 2;
+    view.setUint16(offset, 0x0800, true); offset += 2;
+    view.setUint16(offset, 0, true); offset += 2;
+    view.setUint16(offset, dosTime, true); offset += 2;
+    view.setUint16(offset, dosDate, true); offset += 2;
+    view.setUint32(offset, entry.crc, true); offset += 4;
+    view.setUint32(offset, entry.data.length, true); offset += 4;
+    view.setUint32(offset, entry.data.length, true); offset += 4;
+    view.setUint16(offset, entry.nameBytes.length, true); offset += 2;
+    view.setUint16(offset, 0, true); offset += 2;
+    view.setUint16(offset, 0, true); offset += 2;
+    view.setUint16(offset, 0, true); offset += 2;
+    view.setUint16(offset, 0, true); offset += 2;
+    view.setUint32(offset, 0, true); offset += 4;
+    view.setUint32(offset, start, true); offset += 4;
+    buffer.set(entry.nameBytes, offset); offset += entry.nameBytes.length;
+  });
+  const centralSizeActual = offset - centralStart;
+  view.setUint32(offset, 0x06054b50, true); offset += 4;
+  view.setUint16(offset, 0, true); offset += 2;
+  view.setUint16(offset, 0, true); offset += 2;
+  view.setUint16(offset, entries.length, true); offset += 2;
+  view.setUint16(offset, entries.length, true); offset += 2;
+  view.setUint32(offset, centralSizeActual, true); offset += 4;
+  view.setUint32(offset, centralStart, true); offset += 4;
+  view.setUint16(offset, 0, true); offset += 2;
+  return new Blob([buffer], { type: 'application/zip' });
 }
 async function storeLocalTemplateBuffer(record, buffer) {
   await dbPut({
@@ -3498,13 +3608,15 @@ function renderTemplateListPage() {
     const by = item.updatedBy ? ` · 由 ${escapeHtml(item.updatedBy)}` : '';
     // v74：拆解模板与分析模板在列表里区分开，避免把 8 Sheet 拆解模板当分析模板「使用」
     const isDisassembly = isDisassemblyTemplate(item);
+    const isConfig = isConfigTemplate(item);
+    const isBuilder = isDisassembly || isConfig;
     const source = getBuilderSource(item.id);
     const version = Number(item.version) || 1;
     const canResume = Boolean(source) && (!source.rootId || latestBuilderVersionOfRoot(source.rootId, builderSources) === (Number(source.version) || version));
-    const kindBadge = isDisassembly
-      ? `<span class="template-kind-badge">拆解模板 · v${version}</span>`
+    const kindBadge = isBuilder
+      ? `<span class="template-kind-badge${isConfig ? ' is-config' : ''}">${templateKindLabel(item)} · v${version}</span>`
       : '';
-    const actions = isDisassembly
+    const actions = isBuilder
       ? (canResume
         ? `<button class="template-btn template-btn-primary template-btn-sm" data-action="resume" data-id="${item.id}">继续编辑</button>`
         : '<span class="template-kind-archived">历史版本</span>')
@@ -3518,7 +3630,7 @@ function renderTemplateListPage() {
     return `
       <div class="template-item ${isActive ? 'template-item-active' : ''}" data-id="${item.id}" data-role="row">
         <div class="ti-main">
-          <span class="material-symbols-outlined ${isDisassembly ? 'text-indigo-600' : 'text-emerald-600'}" style="font-size:18px">${isDisassembly ? 'table_view' : 'description'}</span>
+          <span class="material-symbols-outlined ${isConfig ? 'text-sky-600' : (isDisassembly ? 'text-indigo-600' : 'text-emerald-600')}" style="font-size:18px">${isConfig ? 'folder_zip' : (isDisassembly ? 'table_view' : 'description')}</span>
           <div class="min-w-0 flex-1">
             <div class="ti-name">
               ${escapeHtml(item.name)}
@@ -3551,9 +3663,11 @@ function renderTemplateDetail() {
   }
   const isActive = state.activeProject && state.activeProject.id === item.id;
   const isDisassembly = isDisassemblyTemplate(item);
+  const isConfig = isConfigTemplate(item);
+  const isBuilder = isDisassembly || isConfig;
   const source = getBuilderSource(item.id);
   const canResume = Boolean(source);
-  const primaryAction = isDisassembly
+  const primaryAction = isBuilder
     ? (canResume
       ? `<button class="template-btn template-btn-primary" data-action="resume" data-id="${item.id}">
           <span class="material-symbols-outlined text-sm">edit</span>
@@ -3564,7 +3678,7 @@ function renderTemplateDetail() {
         <span class="material-symbols-outlined text-sm">check_circle</span>
         使用此模板
       </button>`;
-  const replaceAction = isDisassembly
+  const replaceAction = isBuilder
     ? ''
     : `<button class="template-btn template-btn-primary admin-only-btn" data-action="replace" data-id="${item.id}" title="上传新文件替换此模板（管理员）">
         <span class="material-symbols-outlined text-sm">upload</span>
@@ -3576,7 +3690,7 @@ function renderTemplateDetail() {
         <div class="min-w-0">
           <div class="template-detail-title">
             ${escapeHtml(item.name)}
-            ${isDisassembly ? `<span class="template-kind-badge">拆解模板</span>` : ''}
+            ${isBuilder ? `<span class="template-kind-badge${isConfig ? ' is-config' : ''}">${templateKindLabel(item)}</span>` : ''}
             ${isActive ? '<span class="active-badge">当前使用</span>' : ''}
           </div>
           <div class="template-detail-meta">
@@ -3585,6 +3699,7 @@ function renderTemplateDetail() {
             更新：${formatTime(item.updatedAt)}${item.updatedBy ? ` · 由 ${escapeHtml(item.updatedBy)}` : ''}
           </div>
           ${isDisassembly ? '<div class="template-detail-note">拆解模板由「新建项目拆解模板」生成，共 8 个 Sheet，不参与功耗分析数据解析。继续编辑后保存会生成新的版本，历史版本保留。</div>' : ''}
+          ${isConfig ? '<div class="template-detail-note">配置文件由「配置文件生成」生成，是一个 zip 包：内含各 SPM 芯片的 .conf 与 config_package.json，不参与功耗分析数据解析。继续编辑会还原采样通道与生成参数，保存后生成新的版本。</div>' : ''}
         </div>
       </div>
       <div class="mt-3 flex flex-wrap gap-2">
@@ -3804,11 +3919,18 @@ let builderProjectName = '';
 // v74：当前正在编辑的拆解项目版本（来自项目模板管理的「继续编辑」）
 // null 表示这是一次全新的项目；保存时 version = 1，继续编辑后保存则 version + 1
 let builderEditing = null;
+// v75：配置文件同理，独立一条版本线
+let configBuilderEditing = null;
 
 // 当前保存操作的版本号：新建 → 1，继续编辑 → 已保存版本 + 1
 function nextBuilderSaveVersion() {
   if (!builderEditing) return 1;
   return (Number(builderEditing.version) || 1) + 1;
+}
+
+function nextConfigSaveVersion() {
+  if (!configBuilderEditing) return 1;
+  return (Number(configBuilderEditing.version) || 1) + 1;
 }
 
 function renderAutoGenEditHint() {
@@ -3825,6 +3947,20 @@ function renderAutoGenEditHint() {
   hint.classList.remove('hidden');
 }
 
+function renderConfigGenEditHint() {
+  const hint = document.getElementById('configGenEditHint');
+  if (!hint) return;
+  if (!configBuilderEditing) {
+    hint.classList.add('hidden');
+    hint.textContent = '';
+    return;
+  }
+  const name = configBuilderEditing.name || builderProjectName || '';
+  hint.textContent = '正在编辑「' + name + '」配置文件 v' + (Number(configBuilderEditing.version) || 1)
+    + '，再次保存会生成 v' + nextConfigSaveVersion() + '（历史版本保留在项目模板管理）';
+  hint.classList.remove('hidden');
+}
+
 // 从「项目模板管理」的拆解模板回到编辑区：还原名称、通道行、生成参数
 function resumeBuilderFromTemplate(templateId) {
   const source = getBuilderSource(templateId);
@@ -3835,26 +3971,43 @@ function resumeBuilderFromTemplate(templateId) {
   const record = state.templateItems.find((x) => x.id === templateId) || null;
   const version = Number(source.version) || (record ? Number(record.version) || 1 : 1);
   const name = source.name || (record && record.name) || '';
+  const artifact = source.artifact === TEMPLATE_KIND_CONFIG ? TEMPLATE_KIND_CONFIG : TEMPLATE_KIND_DISASSEMBLY;
   builderProjectName = name;
-  builderEditing = {
-    templateId: templateId,
-    version: version,
-    rootId: source.rootId || templateId,
-    name: name,
-  };
+  if (artifact === TEMPLATE_KIND_CONFIG) {
+    builderEditing = null;
+    configBuilderEditing = {
+      templateId: templateId,
+      version: version,
+      rootId: source.rootId || templateId,
+      name: name,
+    };
+  } else {
+    configBuilderEditing = null;
+    builderEditing = {
+      templateId: templateId,
+      version: version,
+      rootId: source.rootId || templateId,
+      name: name,
+    };
+  }
   window.dispatchEvent(new CustomEvent('builder-project-load', {
     detail: {
       name: name,
       channels: source.channels || [],
       config: source.config || {},
       version: version,
+      artifact: artifact,
     },
   }));
   renderAutoGenEditHint();
+  renderConfigGenEditHint();
   const disclosure = document.getElementById('templateBuilderDisclosure');
   if (disclosure) {
     disclosure.open = true;
-    disclosure.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const anchor = artifact === TEMPLATE_KIND_CONFIG
+      ? document.getElementById('configGenTitle')
+      : document.getElementById('autoGenTitle');
+    (anchor || disclosure).scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
   if (state.templateView === 'detail') switchTemplateView('list');
 }
@@ -3884,7 +4037,9 @@ function applyBuilderProjectName(name) {
   builderProjectName = clean;
   // v74：走命名弹窗就是一次全新项目，清掉「继续编辑」上下文，保存从 v1 开始
   builderEditing = null;
+  configBuilderEditing = null;
   renderAutoGenEditHint();
+  renderConfigGenEditHint();
   // 拆解模板自动生成：项目名称默认 = 新项目名
   const autoInput = document.getElementById('autoGenProjectName');
   if (autoInput) {
@@ -8397,6 +8552,7 @@ function bindEvents() {
         putBuilderSource(record.id, {
           name: name,
           version: savedVersion,
+          artifact: TEMPLATE_KIND_DISASSEMBLY,
           rootId: builderEditing && builderEditing.rootId ? builderEditing.rootId : record.id,
           channels: state.samplingChannelOnlineRows.map((row) => Object.assign({}, row)),
           config: typeof collectConfigGenOptions === 'function' ? collectConfigGenOptions() : {},
@@ -8613,6 +8769,8 @@ function bindEvents() {
     ];
     // 用 var 声明：bindEvents 里更早的初始化会在本段赋值前调用可用态刷新，需要拿到 undefined 而不是抛 TDZ
     var configGenState = { busy: false, files: [], packageJson: '', meta: null };
+    // v75：最近一次保存到项目模板管理的结果
+    var configGenSaved = null;
     // 卡位号映射的当前值 { SPM1: 'J5800', SPM2: 'J5801' }，与动态输入框双向同步
     var configGenSerials = {};
     // 当前已渲染卡位号输入框的芯片列表（顺序即生成顺序）
@@ -9081,6 +9239,7 @@ function bindEvents() {
         configGenState.files = files;
         configGenState.packageJson = configGenStringify(buildConfigGenPackage(files));
         configGenState.meta = { project: project, serials: serials, platform: platform, dab: dab, date: date };
+        configGenState.plan = plan;
         renderConfigGenResult({ files: files, plan: plan });
 
         const badge = document.getElementById('configGenBadge');
@@ -9091,6 +9250,8 @@ function bindEvents() {
         }
         const allBtn = document.getElementById('configGenDownloadAll');
         if (allBtn) allBtn.classList.remove('hidden');
+        configGenSaved = null;
+        renderConfigGenSaveButton();
         persistConfigGenOptions(collectConfigGenOptions());
       } catch (error) {
         renderConfigGenError(describeConfigGenError(error));
@@ -9173,8 +9334,98 @@ function bindEvents() {
         + (notes.length
           ? '<p class="config-gen-hint"><span class="material-symbols-outlined">info</span>' + escapeHtml(notes.join('；')) + '</p>'
           : '')
+        + (configGenSaved
+          ? '<p class="auto-gen-saved-hint"><span class="material-symbols-outlined">task_alt</span><span>已保存到「项目模板管理」：'
+            + escapeHtml(configGenSaved.name) + ' · v' + escapeHtml(String(configGenSaved.version)) + '</span></p>'
+          : '')
         + warns;
       box.classList.remove('hidden');
+    }
+
+    // v75：工具栏保存按钮（管理员可用），把本次生成的全部 .conf + 包 JSON 打成 zip 存进项目模板管理
+    function renderConfigGenSaveButton() {
+      const button = document.getElementById('configGenSaveToLibrary');
+      if (!button) return;
+      const hasFiles = configGenState.files.length > 0;
+      const isAdmin = Boolean(window.powerAuth && window.powerAuth.isAdmin && window.powerAuth.isAdmin());
+      if (!hasFiles) {
+        button.classList.add('hidden');
+        return;
+      }
+      button.classList.remove('hidden');
+      if (!isAdmin) {
+        button.disabled = true;
+        button.innerHTML = '<span class="material-symbols-outlined text-sm">cloud_upload</span>仅管理员可保存';
+        return;
+      }
+      if (configGenSaved) {
+        button.disabled = true;
+        button.innerHTML = '<span class="material-symbols-outlined text-sm">task_alt</span>已保存 v'
+          + escapeHtml(String(configGenSaved.version));
+        return;
+      }
+      button.disabled = false;
+      button.innerHTML = '<span class="material-symbols-outlined text-sm">cloud_upload</span>保存到项目模板管理';
+    }
+
+    async function saveConfigGenToLibrary() {
+      const files = configGenState.files;
+      if (!files.length) return;
+      if (!(window.powerAuth && window.powerAuth.isAdmin && window.powerAuth.isAdmin())) {
+        alert('只有管理员邮箱账号可以保存到项目模板管理。');
+        return;
+      }
+      const meta = configGenState.meta || {};
+      const project = String(meta.project || configGenFieldValue('configGenProject') || builderProjectName || '').trim();
+      if (!project) {
+        alert('请先填写项目名称并重新生成配置文件。');
+        return;
+      }
+      const button = document.getElementById('configGenSaveToLibrary');
+      if (button) {
+        button.disabled = true;
+        button.innerHTML = '<span class="material-symbols-outlined text-sm animate-spin">progress_activity</span>正在保存…';
+      }
+      try {
+        const zipFiles = files.map((file) => ({
+          name: String(file.fileName || '').split('/').pop(),
+          content: file.json,
+        }));
+        const packageName = project.replace(/[\\/:*?"<>|\s]+/g, '_') + '_config_package.json';
+        zipFiles.push({ name: packageName, content: configGenState.packageJson || configGenStringify(buildConfigGenPackage(files)) });
+        const zipBlob = buildZipBlob(zipFiles);
+        const fileName = project.replace(/[\\/:*?"<>|\s]+/g, '_') + '_配置文件.zip';
+        const version = nextConfigSaveVersion();
+        const file = new File([zipBlob], fileName, { type: 'application/zip' });
+        const record = await saveTemplate(file, project, { version: version, kind: TEMPLATE_KIND_CONFIG });
+        const savedVersion = Number(record.version) || version;
+        putBuilderSource(record.id, {
+          name: project,
+          version: savedVersion,
+          rootId: configBuilderEditing && configBuilderEditing.rootId ? configBuilderEditing.rootId : record.id,
+          artifact: TEMPLATE_KIND_CONFIG,
+          channels: (state.samplingChannelOnlineRows || []).map((row) => Object.assign({}, row)),
+          config: collectConfigGenOptions(),
+          files: files.length,
+          savedAt: Date.now(),
+        });
+        configBuilderEditing = {
+          templateId: record.id,
+          version: savedVersion,
+          rootId: configBuilderEditing && configBuilderEditing.rootId ? configBuilderEditing.rootId : record.id,
+          name: project,
+        };
+        configGenSaved = { id: record.id, name: project, version: savedVersion, at: Date.now() };
+        renderConfigGenSaveButton();
+        renderConfigGenEditHint();
+        renderConfigGenResult({ files: files, plan: configGenState.plan || { chips: [], skipped: [] } });
+        await refreshTemplateList();
+      } catch (error) {
+        console.error(error);
+        renderConfigGenError('保存到项目模板管理失败：' + (error && error.message ? error.message : '未知错误'));
+      } finally {
+        renderConfigGenSaveButton();
+      }
     }
 
     function downloadConfigGenText(text, fileName) {
@@ -9345,6 +9596,8 @@ function bindEvents() {
       const serialFields = document.getElementById('configGenSerialFields');
       restoreConfigGenOptions();
       if (genBtn) genBtn.addEventListener('click', handleConfigGenGenerate);
+      const saveBtn = document.getElementById('configGenSaveToLibrary');
+      if (saveBtn) saveBtn.addEventListener('click', saveConfigGenToLibrary);
       if (allBtn) allBtn.addEventListener('click', downloadAllConfigGenFiles);
       if (resultBox) resultBox.addEventListener('click', handleConfigGenResultClick);
       // v74：继续编辑 → 还原该项目的平台 / Target 与卡位号
@@ -9367,6 +9620,9 @@ function bindEvents() {
         if (typeof syncConfigGenSerialFields === 'function') syncConfigGenSerialFields();
         Array.from(document.querySelectorAll('#configGenSerialFields .config-gen-field')).forEach((wrap) => wrap.classList.remove('is-invalid'));
         configGenState = { busy: false, files: [], packageJson: '', meta: null };
+        configGenSaved = null;
+        renderConfigGenSaveButton();
+        renderConfigGenEditHint();
         if (resultBox) {
           resultBox.innerHTML = '';
           resultBox.classList.add('hidden');
@@ -9396,6 +9652,8 @@ function bindEvents() {
         configGenLegacySerial = '';
         if (typeof syncConfigGenSerialFields === 'function') syncConfigGenSerialFields();
         configGenState = { busy: false, files: [], packageJson: '', meta: null };
+        configGenSaved = null;
+        renderConfigGenSaveButton();
         if (resultBox) {
           resultBox.innerHTML = '';
           resultBox.classList.add('hidden');
