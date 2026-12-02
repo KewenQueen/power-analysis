@@ -2696,6 +2696,7 @@ body.col-resizing {
 .template-kind-badge.is-config { border-color: #bae6fd; background: #e0f2fe; color: #0369a1; }
 /* v76：多项目并存的项目栏 + 项目模板管理的项目文件夹 */
 .builder-project-bar {
+  position: relative;
   display: flex;
   align-items: center;
   gap: .45rem;
@@ -2773,8 +2774,8 @@ body.col-resizing {
 .builder-project-hint.hidden { display: none; }
 .builder-project-menu.hidden { display: none; }
 .builder-project-menu {
-  position: fixed;
-  z-index: 60;
+  position: absolute;
+  z-index: 30;
   min-width: 132px;
   padding: .25rem;
   border: 1px solid #dbe3ef;

@@ -342,14 +342,28 @@ function closeBuilderProjectMenu() {
 function openBuilderProjectMenu(trigger) {
   const menu = document.getElementById('builderProjectMenu');
   const id = trigger ? (trigger.dataset.projectMenu || '') : '';
-  if (!menu || !id) return;
+  const bar = document.querySelector('.builder-project-bar');
+  if (!menu || !bar || !id) return;
   builderProjectMenuTarget = id;
   menu.classList.remove('hidden');
-  const rect = trigger.getBoundingClientRect();
+  menu.style.left = '0px';
+  menu.style.top = '0px';
+  // 菜单是项目栏的子元素（absolute），坐标按项目栏算，
+  // 这样无论面板在页面里滚到哪里、外层有没有 transform，菜单都贴着项目名弹出
+  const barRect = bar.getBoundingClientRect();
+  const chipRect = trigger.getBoundingClientRect();
   const width = menu.offsetWidth || 132;
-  const left = Math.max(8, Math.min(rect.right - width, (window.innerWidth || 0) - width - 8));
+  const height = menu.offsetHeight || 0;
+  const maxLeft = Math.max(4, barRect.width - width - 4);
+  const left = Math.max(4, Math.min(chipRect.left - barRect.left, maxLeft));
+  let top = chipRect.bottom - barRect.top + 4;
+  // 下方空间不够时翻到项目名上方，避免被视口底部裁掉
+  const viewportRoom = (window.innerHeight || 0) - chipRect.bottom;
+  if (height && viewportRoom < height + 12) {
+    top = chipRect.top - barRect.top - height - 4;
+  }
   menu.style.left = left + 'px';
-  menu.style.top = (rect.bottom + 4) + 'px';
+  menu.style.top = Math.max(0, top) + 'px';
 }
 
 // 保存项目：把当前编辑中的通道 / 参数 / 版本上下文立即写回项目表

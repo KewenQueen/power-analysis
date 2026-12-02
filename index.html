@@ -22,8 +22,8 @@
     <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700;800&display=swap" rel="stylesheet" />
     <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined" rel="stylesheet" />
     <script src="https://cdn.tailwindcss.com"></script>
-    <link rel="stylesheet" href="./style.css?v=20261202g" />
-    <link rel="stylesheet" href="./endurance.css?v=20261202g" />
+    <link rel="stylesheet" href="./style.css?v=20261202h" />
+    <link rel="stylesheet" href="./endurance.css?v=20261202h" />
   </head>
   <body>
     <div class="page-bg"></div>
@@ -469,18 +469,18 @@
             </button>
             <span id="builderProjectHint" class="builder-project-hint hidden"></span>
             <span id="builderProjectCount" class="builder-project-count"></span>
-          </div>
-          <!-- v79：单个项目的操作菜单（保存 / 重命名 / 删除） -->
-          <div id="builderProjectMenu" class="builder-project-menu hidden" role="menu">
-            <button type="button" role="menuitem" data-project-action="save">
-              <span class="material-symbols-outlined">save</span>保存项目
-            </button>
-            <button type="button" role="menuitem" data-project-action="rename">
-              <span class="material-symbols-outlined">drive_file_rename_outline</span>重命名
-            </button>
-            <button type="button" role="menuitem" class="is-danger" data-project-action="delete">
-              <span class="material-symbols-outlined">delete</span>删除项目
-            </button>
+            <!-- v79：单个项目的操作菜单（保存 / 重命名 / 删除），贴着项目名弹出 -->
+            <div id="builderProjectMenu" class="builder-project-menu hidden" role="menu">
+              <button type="button" role="menuitem" data-project-action="save">
+                <span class="material-symbols-outlined">save</span>保存项目
+              </button>
+              <button type="button" role="menuitem" data-project-action="rename">
+                <span class="material-symbols-outlined">drive_file_rename_outline</span>重命名
+              </button>
+              <button type="button" role="menuitem" class="is-danger" data-project-action="delete">
+                <span class="material-symbols-outlined">delete</span>删除项目
+              </button>
+            </div>
           </div>
           <section class="sampling-channel-section" aria-labelledby="samplingChannelTitle">
             <div class="sampling-channel-heading">
@@ -1334,9 +1334,9 @@
     <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.1/dist/chartjs-plugin-zoom.min.js"></script>
     <script src="./config.js?v=2026100124"></script>
     <script src="./supabase-auth.js?v=2026100124"></script>
-    <script src="./app.js?v=20261202g"></script>
-    <script src="./formula.js?v=20261202g"></script>
-    <script src="./endurance.js?v=20261202g"></script>
+    <script src="./app.js?v=20261202h"></script>
+    <script src="./formula.js?v=20261202h"></script>
+    <script src="./endurance.js?v=20261202h"></script>
     <script>
       if ('serviceWorker' in navigator) {
         window.addEventListener('load', () => {
