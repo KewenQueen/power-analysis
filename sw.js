@@ -1,16 +1,16 @@
 // 全部使用相对路径：本地根部署与 GitHub Pages 子路径（/power-analysis/）都能正确缓存
-const CACHE_VERSION = 'power-analysis-pwa-v82';
+const CACHE_VERSION = 'power-analysis-pwa-v83';
 const APP_SHELL = [
   './',
   './index.html',
   './manifest.json',
-  './style.css?v=20261202i',
-  './endurance.css?v=20261202i',
+  './style.css?v=20261202j',
+  './endurance.css?v=20261202j',
   './config.js?v=2026100124',
   './supabase-auth.js?v=2026100124',
-  './app.js?v=20261202i',
-  './formula.js?v=20261202i',
-  './endurance.js?v=20261202i',
+  './app.js?v=20261202j',
+  './formula.js?v=20261202j',
+  './endurance.js?v=20261202j',
   './template.xlsx',
   './icon-192.svg',
   './icon-512.svg'

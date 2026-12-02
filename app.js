@@ -880,6 +880,9 @@ function clearTransientCaches() {
       'endurance_status_v1',
       // 续航 DOU 网格布局偏好（自定义列宽 / 行高），刷新后需保留
       'endurance_grid_layout_v1',
+      // v82：独立管理员的模板库元信息（文件本体在 IndexedDB），
+      // 清掉它会让刷新后的模板列表变空、文件变成取不到记录的孤儿
+      LOCAL_TEMPLATE_META_KEY,
     ]);
     const keepValues = {};
     keepKeys.forEach((key) => {
