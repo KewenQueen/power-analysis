@@ -442,9 +442,13 @@ function openBuilderProjectDeleteModal(projectId) {
   const desc = document.getElementById('builderProjectDeleteDesc');
   if (desc) {
     const name = escapeHtml(item.name || '未命名项目');
-    const rest = builderProjectList(store).filter((one) => one.id !== projectId).length
-      ? '删除后会切到这个项目之外的另一个项目。'
-      : '这是最后一个项目，删除后展开区会回到「未命名项目」，下次展开需要先命名。';
+    const others = builderProjectList(store).filter((one) => one.id !== projectId);
+    let rest = '其他项目不受影响。';
+    if (!others.length) {
+      rest = '这是最后一个项目，删除后展开区会回到「未命名项目」，下次展开需要先命名。';
+    } else if (store.activeId === projectId) {
+      rest = '它是当前项目，删除后会自动切到「' + escapeHtml(others[0].name || '未命名项目') + '」。';
+    }
     desc.innerHTML = '删除「' + name + '」？这个项目的采样通道、平台 / 卡位号与「正在编辑的版本」上下文会一起清掉，无法恢复。' + rest;
   }
   const modal = document.getElementById('builderProjectDeleteModal');
