@@ -2647,6 +2647,72 @@ body.col-resizing {
 .config-file-actions button:hover { background: #eef2ff; border-color: #c7d2fe; color: #3730a3; }
 .config-file-actions button .material-symbols-outlined { font-size: .85rem; }
 .config-file-actions .config-file-download { background: #eef2ff; border-color: #c7d2fe; color: #3730a3; font-weight: 800; }
+.config-file-actions .config-file-save { background: #eef2ff; border-color: #c7d2fe; color: #3730a3; font-weight: 800; }
+.config-file-actions button.is-saved { background: #ecfdf5; border-color: #a7f3d0; color: #047857; cursor: default; }
+.config-file-actions button:disabled { opacity: .75; cursor: not-allowed; }
+.config-file-actions button.is-saved:disabled { opacity: 1; }
+.auto-gen-saved-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: .3rem;
+  margin: .45rem 0 0;
+  padding: .45rem .6rem;
+  border: 1px solid #a7f3d0;
+  border-radius: .55rem;
+  background: #ecfdf5;
+  color: #047857;
+  font-size: .62rem;
+  line-height: 1.45;
+}
+.auto-gen-saved-hint .material-symbols-outlined { font-size: .9rem; }
+.auto-gen-edit-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: .3rem;
+  margin: 0 0 .55rem;
+  padding: .45rem .6rem;
+  border: 1px solid #fde68a;
+  border-radius: .55rem;
+  background: #fffbeb;
+  color: #92400e;
+  font-size: .62rem;
+  font-weight: 700;
+  line-height: 1.45;
+}
+.auto-gen-edit-hint.hidden { display: none; }
+.template-kind-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: .3rem;
+  padding: .05rem .35rem;
+  border-radius: .35rem;
+  border: 1px solid #c7d2fe;
+  background: #eef2ff;
+  color: #3730a3;
+  font-size: .55rem;
+  font-weight: 800;
+  vertical-align: middle;
+}
+.template-kind-archived {
+  display: inline-flex;
+  align-items: center;
+  padding: .25rem .5rem;
+  border-radius: .45rem;
+  border: 1px dashed #cbd5e1;
+  color: #64748b;
+  font-size: .6rem;
+  font-weight: 700;
+}
+.template-detail-note {
+  margin-top: .4rem;
+  padding: .4rem .55rem;
+  border: 1px solid #e0e7ff;
+  border-radius: .5rem;
+  background: #f8faff;
+  color: #475569;
+  font-size: .6rem;
+  line-height: 1.5;
+}
 .config-file-preview {
   margin-top: .45rem;
   max-height: 260px;

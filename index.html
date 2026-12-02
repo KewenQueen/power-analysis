@@ -22,8 +22,8 @@
     <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700;800&display=swap" rel="stylesheet" />
     <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined" rel="stylesheet" />
     <script src="https://cdn.tailwindcss.com"></script>
-    <link rel="stylesheet" href="./style.css?v=20261201d" />
-    <link rel="stylesheet" href="./endurance.css?v=20261201d" />
+    <link rel="stylesheet" href="./style.css?v=20261202a" />
+    <link rel="stylesheet" href="./endurance.css?v=20261202a" />
   </head>
   <body>
     <div class="page-bg"></div>
@@ -567,12 +567,13 @@
             <div class="sampling-channel-heading">
               <div>
                 <h3 id="autoGenTitle"><span class="material-symbols-outlined">smart_toy</span>拆解模板自动生成</h3>
-                <p>基于上方「采样通道梳理」的数据，在前端直接生成标准拆解模板（8 个 Sheet），无需后端；生成后文件展示在下方，不会自动下载，确认后自行点「下载 XLSX」。</p>
+                <p>基于上方「采样通道梳理」的数据，在前端直接生成标准拆解模板（8 个 Sheet），无需后端；生成后文件展示在下方，不会自动下载，确认后自行点「下载 XLSX」或「保存到项目模板管理」。</p>
               </div>
               <span class="sampling-channel-badge auto-gen-badge" id="autoGenBadge">待生成</span>
             </div>
 
             <div class="auto-gen-panel">
+              <p id="autoGenEditHint" class="auto-gen-edit-hint hidden"></p>
               <div class="auto-gen-form">
                 <div class="auto-gen-field">
                   <label for="autoGenProjectName">项目名称 <i class="config-gen-required">*</i></label>
@@ -1262,9 +1263,9 @@
     <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.1/dist/chartjs-plugin-zoom.min.js"></script>
     <script src="./config.js?v=2026100124"></script>
     <script src="./supabase-auth.js?v=2026100124"></script>
-    <script src="./app.js?v=20261201d"></script>
-    <script src="./formula.js?v=20261201d"></script>
-    <script src="./endurance.js?v=20261201d"></script>
+    <script src="./app.js?v=20261202a"></script>
+    <script src="./formula.js?v=20261202a"></script>
+    <script src="./endurance.js?v=20261202a"></script>
     <script>
       if ('serviceWorker' in navigator) {
         window.addEventListener('load', () => {

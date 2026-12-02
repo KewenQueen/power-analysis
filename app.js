@@ -30,6 +30,68 @@ function readLocalTemplateMetadata() {
 function writeLocalTemplateMetadata(items) {
   localStorage.setItem(LOCAL_TEMPLATE_META_KEY, JSON.stringify(items));
 }
+
+// ---------- v74：拆解模板源数据（保存后可继续编辑） ----------
+// 项目模板管理里保存的是 xlsx 快照，本身不含可编辑的通道行；
+// 这里按模板 ID 另存一份源数据，供「继续编辑」还原采样通道与生成参数。
+const BUILDER_SOURCE_KEY = 'builder_project_sources_v1';
+const TEMPLATE_KIND_DISASSEMBLY = 'disassembly';
+
+function readBuilderSources() {
+  try {
+    const value = JSON.parse(localStorage.getItem(BUILDER_SOURCE_KEY) || '{}');
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeBuilderSources(map) {
+  try {
+    localStorage.setItem(BUILDER_SOURCE_KEY, JSON.stringify(map || {}));
+  } catch (error) { /* quota exceeded — 源数据只是编辑便利，不影响已保存模板 */ }
+}
+
+function getBuilderSource(templateId) {
+  if (!templateId) return null;
+  const source = readBuilderSources()[templateId];
+  return source && typeof source === 'object' ? source : null;
+}
+
+function putBuilderSource(templateId, payload) {
+  if (!templateId) return;
+  const map = readBuilderSources();
+  map[templateId] = Object.assign({}, map[templateId] || {}, payload || {});
+  writeBuilderSources(map);
+}
+
+function removeBuilderSource(templateId) {
+  if (!templateId) return;
+  const map = readBuilderSources();
+  if (!(templateId in map)) return;
+  delete map[templateId];
+  writeBuilderSources(map);
+}
+
+// 同一项目（rootId）下已保存的最新版本号；用于判断哪条可以作为「继续编辑」入口
+function latestBuilderVersionOfRoot(rootId, sources) {
+  const map = sources || readBuilderSources();
+  let latest = 0;
+  Object.keys(map).forEach((key) => {
+    const item = map[key];
+    if (!item) return;
+    const root = item.rootId || key;
+    if (root !== rootId) return;
+    latest = Math.max(latest, Number(item.version) || 1);
+  });
+  return latest || 1;
+}
+
+function isDisassemblyTemplate(item) {
+  if (!item) return false;
+  if (item.kind === TEMPLATE_KIND_DISASSEMBLY) return true;
+  return Boolean(item.data && item.data.kind === TEMPLATE_KIND_DISASSEMBLY);
+}
 async function storeLocalTemplateBuffer(record, buffer) {
   await dbPut({
     id: templateCacheKey(record.id, record.version),
@@ -94,6 +156,7 @@ function normalizeTemplateRow(rec) {
     updatedAt: payload.updated_at || rec.created_at,
     createdBy: rec.user_id || '',
     updatedBy: payload.updated_by || '',
+    kind: payload.kind || rec.kind || '',
     data: payload,
   };
 }
@@ -142,8 +205,11 @@ const templateApi = {
     if (!base64) throw new Error('模板文件内容为空');
     return { buffer: base64ToArrayBuffer(base64), version: record.version, updatedAt: record.updatedAt, contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
   },
-  async upload({ file, name, fileName }) {
+  async upload({ file, name, fileName, version, kind }) {
     if (!window.powerAuth.isAdmin()) throw new Error('只有管理员可以上传模板');
+    // v74：拆解模板保存时可按项目版本号写入，并带上类型标记
+    const nextVersion = Number(version) > 0 ? Math.floor(Number(version)) : 1;
+    const nextKind = kind || '';
     if (isStandaloneAdminMode()) {
       const buffer = await file.arrayBuffer();
       const now = new Date().toISOString();
@@ -153,12 +219,13 @@ const templateApi = {
         project: name,
         fileName: fileName || file.name,
         sizeBytes: buffer.byteLength,
-        version: 1,
+        version: nextVersion,
+        kind: nextKind,
         createdAt: now,
         updatedAt: now,
         createdBy: 'standalone-admin',
         updatedBy: 'standalone-admin',
-        data: {},
+        data: nextKind ? { kind: nextKind } : {},
       };
       await storeLocalTemplateBuffer(record, buffer);
       writeLocalTemplateMetadata([record, ...readLocalTemplateMetadata()]);
@@ -167,7 +234,8 @@ const templateApi = {
     const client = await getSupabaseClient();
     const user = window.powerAuth.getUser();
     const buffer = await file.arrayBuffer();
-    const payload = { base64: arrayBufferToBase64(buffer), file_name: fileName || file.name, size_bytes: buffer.byteLength, version: 1, updated_at: new Date().toISOString(), updated_by: user.email };
+    const payload = { base64: arrayBufferToBase64(buffer), file_name: fileName || file.name, size_bytes: buffer.byteLength, version: nextVersion, updated_at: new Date().toISOString(), updated_by: user.email };
+    if (nextKind) payload.kind = nextKind;
     const { data, error } = await client.from('templates').insert({ user_id: user.id, name, project: name, data: payload }).select().single();
     if (error) throw error;
     return normalizeTemplateRow(data);
@@ -253,6 +321,8 @@ function clearTransientCaches() {
       'device_power_db_data_v1',
       // 配置文件生成的四项参数（项目名 / 采集卡位号 / 平台 / DAB），刷新后要能复现
       'qepm_config_gen_options_v1',
+      // v74：拆解模板的可编辑源数据（保存到项目模板管理后可继续编辑），属于用户数据
+      'builder_project_sources_v1',
       // 续航/功耗现状：项目、电池参数、场景电流台账与 DOU 续航模型
       'endurance_status_v1',
       // 续航 DOU 网格布局偏好（自定义列宽 / 行高），刷新后需保留
@@ -3364,6 +3434,8 @@ async function refreshTemplateList() {
     updatedAt: rec.updatedAt ? Date.parse(rec.updatedAt) : Date.now(),
     createdBy: rec.createdBy || '',
     updatedBy: rec.updatedBy || '',
+    // v74：保留模板类型，列表/详情据此区分拆解模板与分析模板
+    kind: rec.kind || (rec.data && rec.data.kind) || '',
     source: 'server',
   }));
 
@@ -3420,26 +3492,44 @@ function renderTemplateListPage() {
   const start = (page - 1) * TEMPLATE_PAGE_SIZE;
   const pageItems = items.slice(start, start + TEMPLATE_PAGE_SIZE);
 
+  const builderSources = readBuilderSources();
   els.templateList.innerHTML = pageItems.map((item) => {
     const isActive = state.activeProject && state.activeProject.id === item.id;
     const by = item.updatedBy ? ` · 由 ${escapeHtml(item.updatedBy)}` : '';
+    // v74：拆解模板与分析模板在列表里区分开，避免把 8 Sheet 拆解模板当分析模板「使用」
+    const isDisassembly = isDisassemblyTemplate(item);
+    const source = getBuilderSource(item.id);
+    const version = Number(item.version) || 1;
+    const canResume = Boolean(source) && (!source.rootId || latestBuilderVersionOfRoot(source.rootId, builderSources) === (Number(source.version) || version));
+    const kindBadge = isDisassembly
+      ? `<span class="template-kind-badge">拆解模板 · v${version}</span>`
+      : '';
+    const actions = isDisassembly
+      ? (canResume
+        ? `<button class="template-btn template-btn-primary template-btn-sm" data-action="resume" data-id="${item.id}">继续编辑</button>`
+        : '<span class="template-kind-archived">历史版本</span>')
+        + `<button class="template-btn template-btn-secondary template-btn-sm" data-action="detail" data-id="${item.id}" title="进入详情（下载 / 删除）">
+            <span class="material-symbols-outlined text-sm">chevron_right</span>
+          </button>`
+      : `<button class="template-btn template-btn-primary template-btn-sm" data-action="use" data-id="${item.id}">使用</button>
+          <button class="template-btn template-btn-secondary template-btn-sm" data-action="detail" data-id="${item.id}" title="进入详情（下载 / 上传 / 删除）">
+            <span class="material-symbols-outlined text-sm">chevron_right</span>
+          </button>`;
     return `
       <div class="template-item ${isActive ? 'template-item-active' : ''}" data-id="${item.id}" data-role="row">
         <div class="ti-main">
-          <span class="material-symbols-outlined text-emerald-600" style="font-size:18px">description</span>
+          <span class="material-symbols-outlined ${isDisassembly ? 'text-indigo-600' : 'text-emerald-600'}" style="font-size:18px">${isDisassembly ? 'table_view' : 'description'}</span>
           <div class="min-w-0 flex-1">
             <div class="ti-name">
               ${escapeHtml(item.name)}
+              ${kindBadge}
               ${isActive ? '<span class="active-badge">当前使用</span>' : ''}
             </div>
             <div class="ti-meta">${escapeHtml(item.fileName)} · ${formatSize(item.size)} · ${formatTime(item.updatedAt)}${by}</div>
           </div>
         </div>
         <div class="ti-actions">
-          <button class="template-btn template-btn-primary template-btn-sm" data-action="use" data-id="${item.id}">使用</button>
-          <button class="template-btn template-btn-secondary template-btn-sm" data-action="detail" data-id="${item.id}" title="进入详情（下载 / 上传 / 删除）">
-            <span class="material-symbols-outlined text-sm">chevron_right</span>
-          </button>
+          ${actions}
         </div>
       </div>`;
   }).join('');
@@ -3460,12 +3550,33 @@ function renderTemplateDetail() {
     return;
   }
   const isActive = state.activeProject && state.activeProject.id === item.id;
+  const isDisassembly = isDisassemblyTemplate(item);
+  const source = getBuilderSource(item.id);
+  const canResume = Boolean(source);
+  const primaryAction = isDisassembly
+    ? (canResume
+      ? `<button class="template-btn template-btn-primary" data-action="resume" data-id="${item.id}">
+          <span class="material-symbols-outlined text-sm">edit</span>
+          继续编辑
+        </button>`
+      : '<span class="template-kind-archived">已归档：请编辑最新版本</span>')
+    : `<button class="template-btn template-btn-primary" data-action="use" data-id="${item.id}">
+        <span class="material-symbols-outlined text-sm">check_circle</span>
+        使用此模板
+      </button>`;
+  const replaceAction = isDisassembly
+    ? ''
+    : `<button class="template-btn template-btn-primary admin-only-btn" data-action="replace" data-id="${item.id}" title="上传新文件替换此模板（管理员）">
+        <span class="material-symbols-outlined text-sm">upload</span>
+        上传替换
+      </button>`;
   els.templateDetailBody.innerHTML = `
     <div class="template-detail-card">
       <div class="flex items-start justify-between gap-2 flex-wrap">
         <div class="min-w-0">
           <div class="template-detail-title">
             ${escapeHtml(item.name)}
+            ${isDisassembly ? `<span class="template-kind-badge">拆解模板</span>` : ''}
             ${isActive ? '<span class="active-badge">当前使用</span>' : ''}
           </div>
           <div class="template-detail-meta">
@@ -3473,13 +3584,11 @@ function renderTemplateDetail() {
             大小：${formatSize(item.size)} · 版本：v${item.version || 1}<br/>
             更新：${formatTime(item.updatedAt)}${item.updatedBy ? ` · 由 ${escapeHtml(item.updatedBy)}` : ''}
           </div>
+          ${isDisassembly ? '<div class="template-detail-note">拆解模板由「新建项目拆解模板」生成，共 8 个 Sheet，不参与功耗分析数据解析。继续编辑后保存会生成新的版本，历史版本保留。</div>' : ''}
         </div>
       </div>
       <div class="mt-3 flex flex-wrap gap-2">
-        <button class="template-btn template-btn-primary" data-action="use" data-id="${item.id}">
-          <span class="material-symbols-outlined text-sm">check_circle</span>
-          使用此模板
-        </button>
+        ${primaryAction}
         <button class="template-btn template-btn-secondary" data-action="download" data-id="${item.id}">
           <span class="material-symbols-outlined text-sm">download</span>
           下载模板
@@ -3488,10 +3597,7 @@ function renderTemplateDetail() {
           <span class="material-symbols-outlined text-sm">edit</span>
           重命名
         </button>
-        <button class="template-btn template-btn-primary admin-only-btn" data-action="replace" data-id="${item.id}" title="上传新文件替换此模板（管理员）">
-          <span class="material-symbols-outlined text-sm">upload</span>
-          上传替换
-        </button>
+        ${replaceAction}
         <button class="template-btn template-btn-danger admin-only-btn" data-action="delete" data-id="${item.id}">
           <span class="material-symbols-outlined text-sm">delete</span>
           删除模板
@@ -3654,6 +3760,12 @@ async function deleteTemplate(id) {
       d.projectName = state.activeProject ? state.activeProject.name : null;
     }
   });
+  // v74：模板删除后，本地对应的可编辑源数据一并清理；正在编辑它则退出编辑态
+  removeBuilderSource(id);
+  if (builderEditing && builderEditing.templateId === id) {
+    builderEditing = null;
+    renderAutoGenEditHint();
+  }
   if (state.templateView === 'detail' && state.templateDetailId === id) {
     state.templateDetailId = null;
     switchTemplateView('list');
@@ -3689,6 +3801,63 @@ function closeTemplateRenameModal() {
 // 这个名字会作为「拆解模板自动生成 → 项目名称」「配置文件生成 → 项目名称」的默认值；
 // 平台 / Target、卡位号等其他参数保持为空，只留 placeholder 示例由用户自己填。
 let builderProjectName = '';
+// v74：当前正在编辑的拆解项目版本（来自项目模板管理的「继续编辑」）
+// null 表示这是一次全新的项目；保存时 version = 1，继续编辑后保存则 version + 1
+let builderEditing = null;
+
+// 当前保存操作的版本号：新建 → 1，继续编辑 → 已保存版本 + 1
+function nextBuilderSaveVersion() {
+  if (!builderEditing) return 1;
+  return (Number(builderEditing.version) || 1) + 1;
+}
+
+function renderAutoGenEditHint() {
+  const hint = document.getElementById('autoGenEditHint');
+  if (!hint) return;
+  if (!builderEditing) {
+    hint.classList.add('hidden');
+    hint.textContent = '';
+    return;
+  }
+  const name = builderEditing.name || builderProjectName || '';
+  hint.textContent = '正在编辑「' + name + '」v' + (Number(builderEditing.version) || 1)
+    + '，再次保存会生成 v' + nextBuilderSaveVersion() + '（历史版本保留在项目模板管理）';
+  hint.classList.remove('hidden');
+}
+
+// 从「项目模板管理」的拆解模板回到编辑区：还原名称、通道行、生成参数
+function resumeBuilderFromTemplate(templateId) {
+  const source = getBuilderSource(templateId);
+  if (!source) {
+    alert('这条模板没有可编辑的源数据（可能是直接上传的 xlsx），只能下载或删除。');
+    return;
+  }
+  const record = state.templateItems.find((x) => x.id === templateId) || null;
+  const version = Number(source.version) || (record ? Number(record.version) || 1 : 1);
+  const name = source.name || (record && record.name) || '';
+  builderProjectName = name;
+  builderEditing = {
+    templateId: templateId,
+    version: version,
+    rootId: source.rootId || templateId,
+    name: name,
+  };
+  window.dispatchEvent(new CustomEvent('builder-project-load', {
+    detail: {
+      name: name,
+      channels: source.channels || [],
+      config: source.config || {},
+      version: version,
+    },
+  }));
+  renderAutoGenEditHint();
+  const disclosure = document.getElementById('templateBuilderDisclosure');
+  if (disclosure) {
+    disclosure.open = true;
+    disclosure.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  if (state.templateView === 'detail') switchTemplateView('list');
+}
 
 function openBuilderNameModal() {
   const modal = document.getElementById('builderNameModal');
@@ -3713,6 +3882,9 @@ function applyBuilderProjectName(name) {
   const clean = String(name == null ? '' : name).trim();
   if (!clean) return;
   builderProjectName = clean;
+  // v74：走命名弹窗就是一次全新项目，清掉「继续编辑」上下文，保存从 v1 开始
+  builderEditing = null;
+  renderAutoGenEditHint();
   // 拆解模板自动生成：项目名称默认 = 新项目名
   const autoInput = document.getElementById('autoGenProjectName');
   if (autoInput) {
@@ -3821,7 +3993,13 @@ async function renameTemplate(id) {
 async function saveTemplate(file, projectName, opts = {}) {
   const record = opts.replaceId
     ? await templateApi.update(opts.replaceId, { file, name: projectName, fileName: file.name })
-    : await templateApi.upload({ file, name: projectName, fileName: file.name });
+    : await templateApi.upload({
+      file,
+      name: projectName,
+      fileName: file.name,
+      version: opts.version,
+      kind: opts.kind,
+    });
   return {
     id: record.id,
     name: record.name,
@@ -6006,6 +6184,7 @@ function bindEvents() {
       const id = btn.dataset.id;
       const action = btn.dataset.action;
       if (action === 'use') useTemplate(id);
+      else if (action === 'resume') resumeBuilderFromTemplate(id);
       else if (action === 'detail') { state.templateDetailId = id; switchTemplateView('detail'); }
       return;
     }
@@ -6019,6 +6198,7 @@ function bindEvents() {
     const id = btn.dataset.id;
     const action = btn.dataset.action;
     if (action === 'use') useTemplate(id);
+    else if (action === 'resume') resumeBuilderFromTemplate(id);
     else if (action === 'download') downloadTemplate(id);
     else if (action === 'rename') { if (!state.isAdmin) { alert('只有管理员可以重命名模板。'); return; } renameTemplate(id); }
     else if (action === 'delete') { if (!state.isAdmin) { alert('只有管理员可以删除模板。'); return; } deleteTemplate(id); }
@@ -8109,6 +8289,8 @@ function bindEvents() {
     // 交互与「配置文件生成」保持一致（同样复用 .config-file-* 卡片样式）
     let autoGenFile = null;
     let autoGenError = '';
+    // v74：最近一次「保存到项目模板管理」的结果，用于在卡片上显示已保存状态
+    let autoGenSaved = null;
 
     function autoGenTimeText(ts) {
       const d = new Date(ts || Date.now());
@@ -8146,7 +8328,14 @@ function bindEvents() {
           + '<div class="config-file-actions">'
           + '<button type="button" class="config-file-download" data-auto-gen-action="download">'
           + '<span class="material-symbols-outlined">download</span>下载 XLSX</button>'
-          + '</div></div></div>');
+          + renderAutoGenSaveButton()
+          + '</div></article></div>');
+        if (autoGenSaved) {
+          parts.push('<p class="auto-gen-saved-hint"><span class="material-symbols-outlined">task_alt</span>'
+            + '<span>已保存到「项目模板管理」：' + escapeHtml(autoGenSaved.name)
+            + ' · v' + escapeHtml(String(autoGenSaved.version))
+            + '（' + escapeHtml(autoGenTimeText(autoGenSaved.at)) + '）</span></p>');
+        }
         parts.push('<p class="auto-gen-download-hint"><span class="material-symbols-outlined">info</span>'
           + '<span>文件已生成但<b>不会自动下载</b>，确认无误后点「下载 XLSX」保存到本地；页面刷新后需重新生成。</span></p>');
       }
@@ -8157,6 +8346,77 @@ function bindEvents() {
       }
       box.classList.remove('hidden');
       box.innerHTML = parts.join('');
+    }
+
+    // v74：把生成好的 xlsx 直接存入「项目模板管理」，不用先下载再上传。
+    // 每次保存都新增一条记录；继续编辑后保存则版本号 +1（历史版本保留）。
+    function renderAutoGenSaveButton() {
+      if (!autoGenFile || !autoGenFile.blob) return '';
+      const isAdmin = Boolean(window.powerAuth && window.powerAuth.isAdmin && window.powerAuth.isAdmin());
+      if (!isAdmin) {
+        return '<button type="button" class="config-file-save" disabled title="仅管理员邮箱账号可保存到项目模板管理">'
+          + '<span class="material-symbols-outlined">cloud_upload</span>仅管理员可保存</button>';
+      }
+      if (autoGenSaved) {
+        return '<button type="button" class="config-file-save is-saved" disabled>'
+          + '<span class="material-symbols-outlined">task_alt</span>已保存 v' + escapeHtml(String(autoGenSaved.version)) + '</button>';
+      }
+      return '<button type="button" class="config-file-save" data-auto-gen-action="save">'
+        + '<span class="material-symbols-outlined">cloud_upload</span>保存到项目模板管理</button>';
+    }
+
+    async function saveAutoGenToLibrary() {
+      if (!autoGenFile || !autoGenFile.blob) return;
+      if (!(window.powerAuth && window.powerAuth.isAdmin && window.powerAuth.isAdmin())) {
+        alert('只有管理员邮箱账号可以保存到项目模板管理。');
+        return;
+      }
+      const nameInput = document.getElementById('autoGenProjectName');
+      const name = String((nameInput && nameInput.value) || '').trim() || builderProjectName;
+      if (!name) {
+        setAutoGenNameInvalid(true);
+        if (nameInput) nameInput.focus({ preventScroll: true });
+        return;
+      }
+      const version = nextBuilderSaveVersion();
+      const trigger = document.querySelector('#autoGenResult [data-auto-gen-action="save"]');
+      if (trigger) {
+        trigger.disabled = true;
+        trigger.innerHTML = '<span class="material-symbols-outlined animate-spin">progress_activity</span>正在保存…';
+      }
+      try {
+        const file = new File([autoGenFile.blob], autoGenFile.fileName, {
+          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        });
+        const record = await saveTemplate(file, name, {
+          version: version,
+          kind: TEMPLATE_KIND_DISASSEMBLY,
+        });
+        const savedVersion = Number(record.version) || version;
+        // 源数据（通道行 + 生成参数）按模板 ID 落本地，供「继续编辑」还原
+        putBuilderSource(record.id, {
+          name: name,
+          version: savedVersion,
+          rootId: builderEditing && builderEditing.rootId ? builderEditing.rootId : record.id,
+          channels: state.samplingChannelOnlineRows.map((row) => Object.assign({}, row)),
+          config: typeof collectConfigGenOptions === 'function' ? collectConfigGenOptions() : {},
+          savedAt: Date.now(),
+        });
+        builderEditing = {
+          templateId: record.id,
+          version: savedVersion,
+          rootId: builderEditing && builderEditing.rootId ? builderEditing.rootId : record.id,
+          name: name,
+        };
+        autoGenSaved = { id: record.id, name: name, version: savedVersion, at: Date.now() };
+        renderAutoGenEditHint();
+        renderAutoGen();
+        await refreshTemplateList();
+      } catch (error) {
+        console.error(error);
+        autoGenError = '保存到项目模板管理失败：' + (error && error.message ? error.message : '未知错误');
+        renderAutoGen();
+      }
     }
 
     function downloadAutoGenFile() {
@@ -8178,6 +8438,7 @@ function bindEvents() {
       autoGenFile = result;
       autoGenDone = true;
       autoGenError = '';
+      autoGenSaved = null;
       renderAutoGen();
     }
 
@@ -8268,10 +8529,27 @@ function bindEvents() {
         projectNameInput.addEventListener('input', () => setAutoGenNameInvalid(false));
       }
       // 新建项目：名称默认带入，并清掉上一个项目留下的生成结果
+      // v74：继续编辑 → 名称回填，旧生成结果作废（数据变了需重新生成再保存）
+      window.addEventListener('builder-project-load', (event) => {
+        const name = String((event.detail && event.detail.name) || '');
+        autoGenDone = false;
+        autoGenError = '';
+        autoGenSaved = null;
+        if (autoGenFile && autoGenFile.url) {
+          try { URL.revokeObjectURL(autoGenFile.url); } catch { /* ignore */ }
+        }
+        autoGenFile = null;
+        if (projectNameInput) projectNameInput.value = name;
+        setAutoGenNameInvalid(false);
+        renderAutoGenEditHint();
+        renderAutoGen();
+        updateAutoGenAvailability();
+      });
       window.addEventListener('builder-project-change', (event) => {
         const name = String((event.detail && event.detail.name) || '');
         autoGenDone = false;
         autoGenError = '';
+        autoGenSaved = null;
         if (autoGenFile && autoGenFile.url) {
           try { URL.revokeObjectURL(autoGenFile.url); } catch { /* ignore */ }
         }
@@ -8289,6 +8567,7 @@ function bindEvents() {
           const trigger = event.target.closest('[data-auto-gen-action]');
           if (!trigger) return;
           if (trigger.dataset.autoGenAction === 'download') downloadAutoGenFile();
+          else if (trigger.dataset.autoGenAction === 'save') saveAutoGenToLibrary();
         });
       }
       updateAutoGenAvailability();
@@ -9068,6 +9347,42 @@ function bindEvents() {
       if (genBtn) genBtn.addEventListener('click', handleConfigGenGenerate);
       if (allBtn) allBtn.addEventListener('click', downloadAllConfigGenFiles);
       if (resultBox) resultBox.addEventListener('click', handleConfigGenResultClick);
+      // v74：继续编辑 → 还原该项目的平台 / Target 与卡位号
+      window.addEventListener('builder-project-load', (event) => {
+        const cfg = (event.detail && event.detail.config) || {};
+        const nextName = String((event.detail && event.detail.name) || '');
+        const projectInput = document.getElementById('configGenProject');
+        if (projectInput) projectInput.value = cfg.project || nextName;
+        const platformInput = document.getElementById('configGenPlatform');
+        if (platformInput) platformInput.value = cfg.platform || '';
+        Object.keys(configGenSerials || {}).forEach((chip) => { delete configGenSerials[chip]; });
+        configGenLegacySerial = '';
+        if (cfg.serials && typeof cfg.serials === 'object') {
+          Object.keys(cfg.serials).forEach((chip) => {
+            const value = String(cfg.serials[chip] == null ? '' : cfg.serials[chip]).trim();
+            if (value) configGenSerials[chip] = value;
+          });
+        }
+        configGenRenderedChips = [];
+        if (typeof syncConfigGenSerialFields === 'function') syncConfigGenSerialFields();
+        Array.from(document.querySelectorAll('#configGenSerialFields .config-gen-field')).forEach((wrap) => wrap.classList.remove('is-invalid'));
+        configGenState = { busy: false, files: [], packageJson: '', meta: null };
+        if (resultBox) {
+          resultBox.innerHTML = '';
+          resultBox.classList.add('hidden');
+        }
+        if (allBtn) allBtn.classList.add('hidden');
+        const badge = document.getElementById('configGenBadge');
+        if (badge) {
+          badge.textContent = state.samplingChannelOnlineRows.length ? '可生成' : '待生成';
+          badge.classList.toggle('is-ready', state.samplingChannelOnlineRows.length > 0);
+          badge.classList.remove('is-done');
+        }
+        clearConfigGenParamError();
+        persistConfigGenOptions(collectConfigGenOptions());
+        updateConfigGenAvailability();
+      });
+
       // v72：新建项目 → 项目名称默认带入，平台 / 卡位号清空（只留 placeholder 示例），
       // 同时清掉上一个项目的生成结果与缓存参数
       window.addEventListener('builder-project-change', (event) => {
@@ -9201,6 +9516,18 @@ function bindEvents() {
       const badge = document.getElementById('samplingChannelSectionBadge');
       if (badge) badge.textContent = '待录入';
       updateSamplingChannelSectionBadge();
+    });
+
+    // v74：从项目模板管理「继续编辑」→ 还原该项目保存时的通道行
+    window.addEventListener('builder-project-load', (event) => {
+      const detail = event.detail || {};
+      const rows = Array.isArray(detail.channels) ? detail.channels : [];
+      state.samplingChannelOnlineRows = rows.map((row) => Object.assign({}, row));
+      saveSamplingChannelOnlineDraft();
+      renderAllSamplingChannelOnlineRows();
+      renderChannelPreview();
+      updateSamplingChannelSectionBadge();
+      updateAutoGenAvailability();
     });
 
     // Export dropdown
