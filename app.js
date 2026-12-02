@@ -179,26 +179,34 @@ function activeBuilderProjectId() {
   return store.activeId || '';
 }
 
+// 平铺顺序按「创建顺序」固定，不按最近修改排——否则切换/编辑一下标签就换位置
 function builderProjectList(store) {
   const s = store || readBuilderProjectsStore();
   return Object.keys(s.items)
     .map((id) => s.items[id])
     .filter(Boolean)
-    .sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+    .sort((a, b) => (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0));
 }
 
 function renderBuilderProjectBar() {
-  const select = document.getElementById('builderProjectSelect');
-  if (!select) return;
+  const list = document.getElementById('builderProjectList');
+  if (!list) return;
   const store = ensureBuilderProject();
   const items = builderProjectList(store);
   if (!items.length) {
-    select.innerHTML = '<option value="">未命名项目</option>';
+    list.innerHTML = '<span class="builder-project-empty">未命名项目</span>';
   } else {
-    select.innerHTML = items.map((item) => (
-      '<option value="' + escapeHtml(item.id) + '"' + (item.id === store.activeId ? ' selected' : '') + '>'
-      + escapeHtml(item.name || '未命名项目') + '</option>'
-    )).join('');
+    // v76：平铺展示所有项目，点哪个切哪个（不再用下拉）
+    list.innerHTML = items.map((item) => {
+      const name = escapeHtml(item.name || '未命名项目');
+      const active = item.id === store.activeId;
+      return '<button type="button" class="builder-project-chip' + (active ? ' is-active' : '') + '"'
+        + ' role="tab" aria-selected="' + (active ? 'true' : 'false') + '"'
+        + ' data-project-id="' + escapeHtml(item.id) + '" title="' + name + '">'
+        + '<span class="material-symbols-outlined">' + (active ? 'folder_open' : 'folder') + '</span>'
+        + '<span class="builder-project-chip-name">' + name + '</span>'
+        + '</button>';
+    }).join('');
   }
   const count = document.getElementById('builderProjectCount');
   if (count) count.textContent = items.length ? items.length + ' 个项目' : '';
@@ -6714,10 +6722,16 @@ function bindEvents() {
     const cancelBtn = document.getElementById('builderNameCancelBtn');
     if (confirmBtn) confirmBtn.addEventListener('click', submitBuilderName);
     if (cancelBtn) cancelBtn.addEventListener('click', closeBuilderNameModal);
-    // v76：项目切换 / 新建项目
-    const projectSelect = document.getElementById('builderProjectSelect');
-    if (projectSelect) {
-      projectSelect.addEventListener('change', () => switchBuilderProject(projectSelect.value));
+    // v76：项目平铺切换 / 新建项目
+    const projectList = document.getElementById('builderProjectList');
+    if (projectList) {
+      projectList.addEventListener('click', (event) => {
+        const chip = event.target.closest('[data-project-id]');
+        if (!chip) return;
+        const targetId = chip.dataset.projectId || '';
+        if (!targetId || targetId === activeBuilderProjectId()) return;
+        switchBuilderProject(targetId);
+      });
     }
     const projectNewBtn = document.getElementById('builderProjectNewBtn');
     if (projectNewBtn) {
