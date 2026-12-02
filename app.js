@@ -200,12 +200,18 @@ function renderBuilderProjectBar() {
     list.innerHTML = items.map((item) => {
       const name = escapeHtml(item.name || '未命名项目');
       const active = item.id === store.activeId;
-      return '<button type="button" class="builder-project-chip' + (active ? ' is-active' : '') + '"'
+      return '<span class="builder-project-chip-wrap' + (active ? ' is-active' : '') + '">'
+        + '<button type="button" class="builder-project-chip' + (active ? ' is-active' : '') + '"'
         + ' role="tab" aria-selected="' + (active ? 'true' : 'false') + '"'
         + ' data-project-id="' + escapeHtml(item.id) + '" title="' + name + '">'
         + '<span class="material-symbols-outlined">' + (active ? 'folder_open' : 'folder') + '</span>'
         + '<span class="builder-project-chip-name">' + name + '</span>'
-        + '</button>';
+        + '</button>'
+        + '<button type="button" class="builder-project-chip-more" data-project-menu="' + escapeHtml(item.id) + '"'
+        + ' aria-haspopup="menu" aria-label="' + name + ' 的项目操作" title="项目操作（保存 / 重命名 / 删除）">'
+        + '<span class="material-symbols-outlined">more_vert</span>'
+        + '</button>'
+        + '</span>';
     }).join('');
   }
   const count = document.getElementById('builderProjectCount');
@@ -306,6 +312,182 @@ function switchBuilderProject(targetId) {
   renderBuilderProjectBar();
   renderAutoGenEditHint();
   renderConfigGenEditHint();
+}
+
+// ---------- v79：单个项目的保存 / 重命名 / 删除 ----------
+let builderProjectMenuTarget = '';
+let builderProjectRenameId = '';
+let builderProjectDeleteId = '';
+let builderProjectHintTimer = 0;
+
+function setBuilderProjectHint(text) {
+  const hint = document.getElementById('builderProjectHint');
+  if (!hint) return;
+  hint.textContent = text || '';
+  hint.classList.toggle('hidden', !text);
+  clearTimeout(builderProjectHintTimer);
+  if (!text) return;
+  builderProjectHintTimer = setTimeout(() => {
+    hint.textContent = '';
+    hint.classList.add('hidden');
+  }, 2600);
+}
+
+function closeBuilderProjectMenu() {
+  const menu = document.getElementById('builderProjectMenu');
+  if (menu) menu.classList.add('hidden');
+  builderProjectMenuTarget = '';
+}
+
+function openBuilderProjectMenu(trigger) {
+  const menu = document.getElementById('builderProjectMenu');
+  const id = trigger ? (trigger.dataset.projectMenu || '') : '';
+  if (!menu || !id) return;
+  builderProjectMenuTarget = id;
+  menu.classList.remove('hidden');
+  const rect = trigger.getBoundingClientRect();
+  const width = menu.offsetWidth || 132;
+  const left = Math.max(8, Math.min(rect.right - width, (window.innerWidth || 0) - width - 8));
+  menu.style.left = left + 'px';
+  menu.style.top = (rect.bottom + 4) + 'px';
+}
+
+// 保存项目：把当前编辑中的通道 / 参数 / 版本上下文立即写回项目表
+function saveBuilderProjectNow(projectId) {
+  const store = readBuilderProjectsStore();
+  if (!projectId || !store.items[projectId]) return;
+  if (store.activeId === projectId) snapshotActiveBuilderProject();
+  renderBuilderProjectBar();
+  setBuilderProjectHint('已保存');
+}
+
+function openBuilderProjectRenameModal(projectId) {
+  const store = readBuilderProjectsStore();
+  const item = store.items[projectId];
+  if (!item) return;
+  builderProjectRenameId = projectId;
+  const modal = document.getElementById('builderProjectRenameModal');
+  const input = document.getElementById('builderProjectRenameInput');
+  const error = document.getElementById('builderProjectRenameError');
+  if (input) {
+    input.value = item.name || '';
+    input.classList.remove('is-invalid');
+  }
+  if (error) error.classList.add('hidden');
+  if (modal) modal.classList.remove('hidden');
+  setTimeout(() => {
+    if (!input) return;
+    input.focus({ preventScroll: true });
+    input.select();
+  }, 30);
+}
+
+function closeBuilderProjectRenameModal() {
+  const modal = document.getElementById('builderProjectRenameModal');
+  if (modal) modal.classList.add('hidden');
+  builderProjectRenameId = '';
+}
+
+function renameBuilderProject(projectId, name) {
+  const clean = String(name == null ? '' : name).trim();
+  if (!clean) return false;
+  const store = readBuilderProjectsStore();
+  const item = store.items[projectId];
+  if (!item) return false;
+  item.name = clean;
+  item.config = Object.assign({}, item.config || {}, { project: clean });
+  item.updatedAt = Date.now();
+  store.items[projectId] = item;
+  writeBuilderProjectsStore(store);
+  if (store.activeId === projectId) {
+    builderProjectName = clean;
+    // 当前项目改名要同步到两个生成入口的默认项目名，后续生成才用新名字
+    ['autoGenProjectName', 'configGenProject'].forEach((elId) => {
+      const input = document.getElementById(elId);
+      if (!input) return;
+      input.value = clean;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    try { localStorage.setItem('sampling_channel_project_name_v1', clean); } catch (error) { /* ignore */ }
+  }
+  renderBuilderProjectBar();
+  setBuilderProjectHint('已重命名');
+  // 模板库文件夹标题按当前项目名显示，改名后要重画一次
+  if (Array.isArray(state.templateItems) && state.templateItems.length) renderTemplateListPage();
+  return true;
+}
+
+function submitBuilderProjectRename() {
+  const id = builderProjectRenameId;
+  if (!id) return;
+  const input = document.getElementById('builderProjectRenameInput');
+  const error = document.getElementById('builderProjectRenameError');
+  const clean = String((input && input.value) || '').trim();
+  if (!clean) {
+    if (error) error.classList.remove('hidden');
+    if (input) {
+      input.classList.add('is-invalid');
+      input.focus({ preventScroll: true });
+    }
+    return;
+  }
+  if (renameBuilderProject(id, clean)) closeBuilderProjectRenameModal();
+}
+
+function openBuilderProjectDeleteModal(projectId) {
+  const store = readBuilderProjectsStore();
+  const item = store.items[projectId];
+  if (!item) return;
+  builderProjectDeleteId = projectId;
+  const desc = document.getElementById('builderProjectDeleteDesc');
+  if (desc) {
+    const name = escapeHtml(item.name || '未命名项目');
+    const rest = builderProjectList(store).filter((one) => one.id !== projectId).length
+      ? '删除后会切到这个项目之外的另一个项目。'
+      : '这是最后一个项目，删除后展开区会回到「未命名项目」，下次展开需要先命名。';
+    desc.innerHTML = '删除「' + name + '」？这个项目的采样通道、平台 / 卡位号与「正在编辑的版本」上下文会一起清掉，无法恢复。' + rest;
+  }
+  const modal = document.getElementById('builderProjectDeleteModal');
+  if (modal) modal.classList.remove('hidden');
+}
+
+function closeBuilderProjectDeleteModal() {
+  const modal = document.getElementById('builderProjectDeleteModal');
+  if (modal) modal.classList.add('hidden');
+  builderProjectDeleteId = '';
+}
+
+function deleteBuilderProject(projectId) {
+  let store = readBuilderProjectsStore();
+  if (!store.items[projectId]) return;
+  if (store.activeId === projectId) {
+    const others = builderProjectList(store).filter((item) => item.id !== projectId);
+    if (others.length) {
+      // 先切到别的项目（切换本身会把当前状态快照），再把这个项目删掉
+      switchBuilderProject(others[0].id);
+      store = readBuilderProjectsStore();
+    }
+  }
+  delete store.items[projectId];
+  if (!Object.keys(store.items).length) store.activeId = '';
+  writeBuilderProjectsStore(store);
+  if (!store.activeId) {
+    // 一个项目都不剩：草稿、项目名、编辑上下文全部回到初始态，下次展开重新先命名
+    builderProjectName = '';
+    builderEditing = null;
+    configBuilderEditing = null;
+    window.dispatchEvent(new CustomEvent('builder-project-change', { detail: { name: '', resetChannels: true } }));
+    // 事件监听会把空名称写回草稿，所以清缓存要放在派发之后
+    try {
+      localStorage.removeItem('sampling_channel_online_draft_v1');
+      localStorage.removeItem('sampling_channel_project_name_v1');
+      localStorage.removeItem('qepm_config_gen_options_v1');
+    } catch (error) { /* ignore */ }
+    renderAutoGenEditHint();
+    renderConfigGenEditHint();
+  }
+  renderBuilderProjectBar();
+  setBuilderProjectHint('已删除');
 }
 
 function isDisassemblyTemplate(item) {
@@ -3890,6 +4072,7 @@ function renderTemplateListPage() {
 
   // 拆解模板 / 配置文件按项目（projectId，缺失时退化为项目名）聚合，其它模板保持平铺
   const builderSources = readBuilderSources();
+  const projectsStore = readBuilderProjectsStore();
   const groups = new Map();
   const entries = [];
   items.forEach((item) => {
@@ -3899,7 +4082,10 @@ function renderTemplateListPage() {
     }
     const key = builderTemplateGroupKey(item);
     if (!groups.has(key)) {
-      const group = { key: key, name: item.name || '未命名项目', items: [], projectId: item.projectId || '' };
+      // v79：项目改名后，模板库文件夹标题跟着本地的项目名走（记录本身不改名）
+      const localProject = item.projectId ? projectsStore.items[item.projectId] : null;
+      const groupName = (localProject && localProject.name) || item.name || '未命名项目';
+      const group = { key: key, name: groupName, items: [], projectId: item.projectId || '' };
       groups.set(key, group);
       entries.push({ type: 'group', key: key });
     }
@@ -6726,11 +6912,89 @@ function bindEvents() {
     const projectList = document.getElementById('builderProjectList');
     if (projectList) {
       projectList.addEventListener('click', (event) => {
+        // v79：每个项目右侧的「项目操作」按钮 → 保存 / 重命名 / 删除
+        const more = event.target.closest('[data-project-menu]');
+        if (more) {
+          event.stopPropagation();
+          const menu = document.getElementById('builderProjectMenu');
+          const alreadyOpen = menu && !menu.classList.contains('hidden')
+            && builderProjectMenuTarget === more.dataset.projectMenu;
+          if (alreadyOpen) closeBuilderProjectMenu();
+          else openBuilderProjectMenu(more);
+          return;
+        }
         const chip = event.target.closest('[data-project-id]');
         if (!chip) return;
         const targetId = chip.dataset.projectId || '';
+        closeBuilderProjectMenu();
         if (!targetId || targetId === activeBuilderProjectId()) return;
         switchBuilderProject(targetId);
+      });
+    }
+    const projectMenu = document.getElementById('builderProjectMenu');
+    if (projectMenu) {
+      projectMenu.addEventListener('click', (event) => {
+        const action = event.target.closest('[data-project-action]');
+        if (!action) return;
+        const targetId = builderProjectMenuTarget;
+        closeBuilderProjectMenu();
+        if (!targetId) return;
+        const kind = action.dataset.projectAction;
+        if (kind === 'save') saveBuilderProjectNow(targetId);
+        else if (kind === 'rename') openBuilderProjectRenameModal(targetId);
+        else if (kind === 'delete') openBuilderProjectDeleteModal(targetId);
+      });
+    }
+    // 点空白处 / 按 Esc 收起项目操作菜单
+    document.addEventListener('click', (event) => {
+      const menu = document.getElementById('builderProjectMenu');
+      if (!menu || menu.classList.contains('hidden')) return;
+      if (menu.contains(event.target) || (event.target.closest && event.target.closest('[data-project-menu]'))) return;
+      closeBuilderProjectMenu();
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      closeBuilderProjectMenu();
+      closeBuilderProjectRenameModal();
+      closeBuilderProjectDeleteModal();
+    });
+    // 重命名
+    const renameModal = document.getElementById('builderProjectRenameModal');
+    const renameInput = document.getElementById('builderProjectRenameInput');
+    const renameConfirm = document.getElementById('builderProjectRenameConfirmBtn');
+    const renameCancel = document.getElementById('builderProjectRenameCancelBtn');
+    if (renameConfirm) renameConfirm.addEventListener('click', submitBuilderProjectRename);
+    if (renameCancel) renameCancel.addEventListener('click', closeBuilderProjectRenameModal);
+    if (renameInput) {
+      renameInput.addEventListener('input', () => {
+        renameInput.classList.remove('is-invalid');
+        const error = document.getElementById('builderProjectRenameError');
+        if (error) error.classList.add('hidden');
+      });
+      renameInput.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') submitBuilderProjectRename();
+      });
+    }
+    if (renameModal) {
+      renameModal.addEventListener('click', (event) => {
+        if (event.target === renameModal) closeBuilderProjectRenameModal();
+      });
+    }
+    // 删除
+    const deleteModal = document.getElementById('builderProjectDeleteModal');
+    const deleteConfirm = document.getElementById('builderProjectDeleteConfirmBtn');
+    const deleteCancel = document.getElementById('builderProjectDeleteCancelBtn');
+    if (deleteConfirm) {
+      deleteConfirm.addEventListener('click', () => {
+        const id = builderProjectDeleteId;
+        closeBuilderProjectDeleteModal();
+        if (id) deleteBuilderProject(id);
+      });
+    }
+    if (deleteCancel) deleteCancel.addEventListener('click', closeBuilderProjectDeleteModal);
+    if (deleteModal) {
+      deleteModal.addEventListener('click', (event) => {
+        if (event.target === deleteModal) closeBuilderProjectDeleteModal();
       });
     }
     const projectNewBtn = document.getElementById('builderProjectNewBtn');
