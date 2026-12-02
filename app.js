@@ -271,11 +271,14 @@ function adoptBuilderProject(projectId, name, source, artifact, editingRecord) {
   };
   const editing = Object.assign({ disassembly: null, config: null }, existing.editing || {});
   editing[artifact] = editingRecord || null;
+  // 项目名以当前项目为准，避免旧产物里的 project 字段把改名结果冲掉
+  const nextConfig = Object.assign({}, (source && source.config) || {});
+  if (name) nextConfig.project = name;
   store.items[id] = Object.assign({}, existing, {
     id: id,
     name: name,
     channels: (source && source.channels) || [],
-    config: (source && source.config) || {},
+    config: nextConfig,
     editing: editing,
     updatedAt: Date.now(),
   });
@@ -405,6 +408,8 @@ function closeBuilderProjectRenameModal() {
 function renameBuilderProject(projectId, name) {
   const clean = String(name == null ? '' : name).trim();
   if (!clean) return false;
+  // 改名之前先给当前项目拍快照，别把改名前的通道/编辑上下文丢掉
+  if (readBuilderProjectsStore().activeId === projectId) snapshotActiveBuilderProject();
   const store = readBuilderProjectsStore();
   const item = store.items[projectId];
   if (!item) return false;
@@ -4469,8 +4474,12 @@ function resumeBuilderFromTemplate(templateId) {
   }
   const record = state.templateItems.find((x) => x.id === templateId) || null;
   const version = Number(source.version) || (record ? Number(record.version) || 1 : 1);
-  const name = source.name || (record && record.name) || '';
   const artifact = source.artifact === TEMPLATE_KIND_CONFIG ? TEMPLATE_KIND_CONFIG : TEMPLATE_KIND_DISASSEMBLY;
+  // v81：项目改过名的话，继续编辑跟着「当前项目名」走，不能被记录里的旧名字改回去
+  const projectId = source.projectId || (record && record.projectId) || '';
+  const projectsStore = readBuilderProjectsStore();
+  const localProject = projectId && projectsStore.items[projectId] ? projectsStore.items[projectId] : null;
+  const name = (localProject && localProject.name) || source.name || (record && record.name) || '';
   // 先把当前项目存起来，再切换编辑上下文，避免把目标项目的状态写进上一个项目
   snapshotActiveBuilderProject();
   builderProjectName = name;
@@ -4493,17 +4502,19 @@ function resumeBuilderFromTemplate(templateId) {
   }
   // v76：归属到同一个项目文件夹，后续保存继续沿用该项目的 projectId
   adoptBuilderProject(
-    source.projectId || (record && record.projectId) || '',
+    projectId,
     name,
     source,
     artifact,
     artifact === TEMPLATE_KIND_CONFIG ? configBuilderEditing : builderEditing,
   );
+  const loadConfig = Object.assign({}, source.config || {});
+  if (name) loadConfig.project = name;
   window.dispatchEvent(new CustomEvent('builder-project-load', {
     detail: {
       name: name,
       channels: source.channels || [],
-      config: source.config || {},
+      config: loadConfig,
       version: version,
       artifact: artifact,
     },
