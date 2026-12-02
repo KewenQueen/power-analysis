@@ -4430,14 +4430,25 @@ let builderEditing = null;
 let configBuilderEditing = null;
 
 // 当前保存操作的版本号：新建 → 1，继续编辑 → 已保存版本 + 1
+// 版本号取「当前编辑版本」和「库里同项目同类产物最大版本」的较大值 +1，
+// 免得从旧版本继续编辑时又生成一个已存在的版本号（库里出现两个 v2）
+function nextArtifactSaveVersion(kind, editing, projectId) {
+  const base = editing ? (Number(editing.version) || 1) : 0;
+  let maxSaved = 0;
+  (state.templateItems || []).forEach((item) => {
+    if (!item || item.kind !== kind) return;
+    if (projectId && item.projectId && item.projectId !== projectId) return;
+    maxSaved = Math.max(maxSaved, Number(item.version) || 0);
+  });
+  return Math.max(base, maxSaved) + 1;
+}
+
 function nextBuilderSaveVersion() {
-  if (!builderEditing) return 1;
-  return (Number(builderEditing.version) || 1) + 1;
+  return nextArtifactSaveVersion(TEMPLATE_KIND_DISASSEMBLY, builderEditing, activeBuilderProjectId());
 }
 
 function nextConfigSaveVersion() {
-  if (!configBuilderEditing) return 1;
-  return (Number(configBuilderEditing.version) || 1) + 1;
+  return nextArtifactSaveVersion(TEMPLATE_KIND_CONFIG, configBuilderEditing, activeBuilderProjectId());
 }
 
 function renderAutoGenEditHint() {
