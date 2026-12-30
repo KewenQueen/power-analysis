@@ -7546,6 +7546,7 @@ function bindEvents() {
       { key: 'resistor', label: '采样电阻' },
       { key: 'resistor_ref', label: '电阻位号' },
       { key: 'qc_channel', label: '采样通道QC' },
+      { key: 'ni_channel', label: '采样通道NI' },
       { key: 'dcdc_l1', label: '输入电源-1级_DCDC' },
       { key: 'ldo_l2', label: '输入电源-2级_LDO' },
       { key: 'remark', label: '备注' },
@@ -7591,8 +7592,12 @@ function bindEvents() {
     function getSamplingChannelOnlineCols() {
       if (customColumns === null) loadCustomColumns();
       const cols = (customColumns && customColumns.length > 0) ? customColumns.slice() : DEFAULT_COLUMNS.slice();
-      // Migration: 「采样通道NI」已下线，历史保存的列配置里若仍带有该列则剔除。
-      return cols.filter((col) => !(col && col.key === 'ni_channel'));
+      // 恢复「采样通道NI」列（参考模板 1_电源配置表 第 12 列）：历史保存的列配置里若缺失则补在 QC 后面
+      if (!cols.some((col) => col && col.key === 'ni_channel')) {
+        const qcIndex = cols.findIndex((col) => col && col.key === 'qc_channel');
+        if (qcIndex >= 0) cols.splice(qcIndex + 1, 0, { key: 'ni_channel', label: '采样通道NI' });
+      }
+      return cols;
     }
 
     // ---------- Rules rendering ----------
@@ -8161,6 +8166,7 @@ function bindEvents() {
       { key: 'net_plus', test: (h) => /net\+/.test(h) },
       { key: 'net_minus', test: (h) => /net-/.test(h) || /net−/.test(h) },
       { key: 'qc_channel', test: (h) => /采样通道qc/.test(h) || /qc通道/.test(h) || /^qc/.test(h) },
+      { key: 'ni_channel', test: (h) => /采样通道ni/.test(h) || /ni通道/.test(h) || /^ni/.test(h) },
       { key: 'resistor_ref', test: (h) => /电阻位号|电阻编号|电阻标号|^位号|resistor(ref|no|id)/.test(h) },
       { key: 'resistor', test: (h) => /采样电阻|电阻选型|^电阻|阻值|resistor/.test(h) },
       { key: 'dcdc_l1', test: (h) => /dcdc/.test(h) },
@@ -8203,8 +8209,8 @@ function bindEvents() {
       if (!text) return '';
       const compact = text.replace(/\s+/g, '').replace(/[（）]/g, (m) => (m === '（' ? '(' : ')'));
       if (/不测|免测|不采集/.test(compact)) return '不测';
-      // 「必须(QC)」优先级已下线，历史数据统一归并为「必须」。
-      if (/必[须测]\(qc\)/i.test(compact)) return '必须';
+      // 参考模板仍有「必须(QC)」（仅 QC 通道必测），保留原样，不能归并为「必须」——否则 W 列默认 Include 会从 N 变成 Y
+      if (/必[须测]\(qc\)/i.test(compact)) return text;
       if (/合并/.test(compact)) return '合并';
       if (/必须|必测/.test(compact)) return '必须';
       if (/可选|选测/.test(compact)) return '可选';
@@ -8557,18 +8563,17 @@ function bindEvents() {
     // ================================================================
     const AUTO_GEN_PROJECT_KEY = 'sampling_channel_project_name_v1';
     const BREAKDOWN_SHEET_NAMES = ['0-封面', '1_电源配置表', '2_电源信息表', '3_功耗采集数据表', '4-统计', '5-测试原始数据', '6-QEPM原始数据', '附录-DOU测试场景'];
-    // 模板结构版本标记（写入 0-封面「模板结构版本」行）：3_功耗采集数据表 23 列、无 NI 列。
-    // 预览解析按表头文案定位列，版本标记用于排查「内置模板与生成器结构不一致」问题。
-    const TEMPLATE_LAYOUT_VERSION = 'v2-23col';
+    // 模板结构版本标记：对齐 DoraG 参考模板（3_功耗采集数据表 24 列，含采样通道 NI）
+    const TEMPLATE_LAYOUT_VERSION = 'v3-24col';
 
-    // 1_电源配置表 A-O（15 列）
-    const POWER_CONFIG_HEADERS = ['模块', '子模块', 'tiny模块', 'power domain', '优先级', 'NET', '采样通道 NET+', '采样通道 NET-', '采样电阻', '电阻位号', '采样通道QC', '输入电源-1级_DCDC', '输入电源-2级_LDO', '备注', '原理图CHECK'];
-    const POWER_CONFIG_FIELDS = ['module', 'sub_module', 'tiny_module', 'power_domain', 'priority', 'net', 'net_plus', 'net_minus', 'resistor', 'resistor_ref', 'qc_channel', 'dcdc_l1', 'ldo_l2', 'remark', 'schematic_check'];
+    // 1_电源配置表 A-P（16 列）
+    const POWER_CONFIG_HEADERS = ['模块', '子模块', 'tiny模块', 'power domain', '优先级', 'NET', '采样通道 NET+', '采样通道 NET-', '采样电阻', '电阻位号', '采样通道QC', '采样通道NI', '输入电源-1级_DCDC', '输入电源-2级_LDO', '备注', '原理图CHECK'];
+    const POWER_CONFIG_FIELDS = ['module', 'sub_module', 'tiny_module', 'power_domain', 'priority', 'net', 'net_plus', 'net_minus', 'resistor', 'resistor_ref', 'qc_channel', 'ni_channel', 'dcdc_l1', 'ldo_l2', 'remark', 'schematic_check'];
 
-    // 3_功耗采集数据表 A-W（23 列，含 4 个待计算的功率列）
-    const ACQ_HEADERS = ['模块', '子模块', 'tiny模块', 'power domain', '优先级', '采样通道', '采样通道 NET+', '采样通道 NET-', '采样电阻\n_mΩ', '电阻编号', '采样通道\nQC', '采样通道编号\n（QEPM）', '模块', '', '', '输入电源-1级_DCDC', '', '输入电源-2级_LDO', '', 'Total\nEfficiency', 'Power @VBATT\nmW', 'Include \nin Sum?', 'Power in Sum\n(mW)'];
-    const ACQ_COL_WIDTHS = [{ wch: 14 }, { wch: 14 }, { wch: 16 }, { wch: 22 }, { wch: 10 }, { wch: 18 }, { wch: 24 }, { wch: 24 }, { wch: 10 }, { wch: 12 }, { wch: 13 }, { wch: 22 }, { wch: 11 }, { wch: 11 }, { wch: 11 }, { wch: 18 }, { wch: 11 }, { wch: 18 }, { wch: 11 }, { wch: 13 }, { wch: 14 }, { wch: 13 }, { wch: 14 }];
-    const ACQ_SUB_HEADERS = ['', '', '', '', '', '', '', '采样电阻\nmΩ', '电阻选型', '电阻编号', '采样通道', '', 'Vavg(V)', 'Iavg(mA)', 'Pavg(mW)', 'DCDC', 'Efficiency', 'LDO', 'Efficiency', '', '', '', ''];
+    // 3_功耗采集数据表 A-X（24 列，含采样通道 NI）
+    const ACQ_HEADERS = ['模块', '子模块', 'tiny模块', 'power domain', '优先级', '采样通道', '采样通道 NET+', '采样通道 NET-', '采样电阻\n_mΩ', '电阻编号', '采样通道\nQC', '采样通道\nNI', '采样通道编号\n（QEPM）', '模块', '', '', '输入电源-1级_DCDC', '', '输入电源-2级_LDO', '', 'Total \nEfficiency', 'Power @VBATT\nmW', 'Include \nin Sum?', 'Power in Sum\n(mW)'];
+    const ACQ_COL_WIDTHS = [{ wch: 14 }, { wch: 14 }, { wch: 16 }, { wch: 22 }, { wch: 10 }, { wch: 18 }, { wch: 24 }, { wch: 24 }, { wch: 10 }, { wch: 12 }, { wch: 13 }, { wch: 13 }, { wch: 22 }, { wch: 11 }, { wch: 11 }, { wch: 11 }, { wch: 18 }, { wch: 11 }, { wch: 18 }, { wch: 11 }, { wch: 13 }, { wch: 15 }, { wch: 13 }, { wch: 15 }];
+    const ACQ_SUB_HEADERS = ['', '', '', '', '', '', '', '', '', '', '', '', '', 'Vavg(V)', 'Iavg(mA)', 'Pavg(mW)', 'DCDC', 'Efficiency', 'LDO', 'Efficiency', '', '', '', ''];
 
     const POWER_CONFIG_NOTES = [
       '通道设计原则：',
@@ -8825,6 +8830,8 @@ function bindEvents() {
         const base = index * 32;
         epmRow.push('EPM' + base + '.0', 'EPM' + base + '.0P', 'EPM' + (base + 1) + '.0');
       });
+      header.push('System Messages');
+      epmRow.push('serverMessages');
       parts.push(header);
       if (channelNames.length) parts.push(epmRow);
       return parts;
@@ -8843,7 +8850,18 @@ function bindEvents() {
       const dcdcNames = scUniqueValues(channels, 'dcdc_l1');
       const ldoNames = scUniqueValues(channels, 'ldo_l2');
       const modules = scUniqueValues(channels, 'module');
-      const channelNames = channels.map((row) => scQepmChannelName(row)).filter(Boolean);
+      // 6-QEPM原始数据 只列出有效采样通道（跳过 '-' / 空通道），按 QC 通道号去重；
+      // 参考模板 DoraG 为 91 个通道 + System Messages 列，5/6 表列宽必须完全一致。
+      const channelNames = [];
+      const seenQcChannels = new Set();
+      channels.forEach((row) => {
+        const qc = scText(row, 'qc_channel');
+        if (!qc || qc === '-' || seenQcChannels.has(qc)) return;
+        const name = scQepmChannelName(row);
+        if (!name || name === '-' || seenQcChannels.has(name)) return;
+        seenQcChannels.add(qc);
+        channelNames.push(name);
+      });
 
       // 2_电源信息表 的行数据：项目 rail + 模板固定数据（DCDC / LDO 两个子表的全部行）
       const smpsRowDefs = scBuildPowerRows(dcdcNames, SC_SMPS_LIBRARY, SC_LDO_LIBRARY);
@@ -8858,9 +8876,11 @@ function bindEvents() {
       const ldoLast = ldoFirst + ldoRowDefs.length - 1;
       const smpsLookup = `'2_电源信息表'!$B$${smpsFirst}:$M$${smpsLast}`;
       const ldoLookup = `'2_电源信息表'!$B$${ldoFirst}:$I$${ldoLast}`;
-      // 3_功耗采集数据表的整列区间（Power in Sum / Pavg / 模块 / 子模块）
+      // 3_功耗采集数据表的整列区间（Power in Sum / Pavg / Power@VBATT / 模块 / 子模块）
       const rngW = `'3_功耗采集数据表'!$W$4:$W$${lastDataRow}`;
-      const rngO = `'3_功耗采集数据表'!$O$4:$O$${lastDataRow}`;
+      const rngX = `'3_功耗采集数据表'!$X$4:$X$${lastDataRow}`;
+      const rngV = `'3_功耗采集数据表'!$V$4:$V$${lastDataRow}`;
+      const rngP = `'3_功耗采集数据表'!$P$4:$P$${lastDataRow}`;
       const rngA = `'3_功耗采集数据表'!$A$4:$A$${lastDataRow}`;
       const rngB = `'3_功耗采集数据表'!$B$4:$B$${lastDataRow}`;
 
@@ -8996,46 +9016,30 @@ function bindEvents() {
         可选: 'FFEDE7F6',
       };
 
-      // ---------- 0-封面 ----------
-      const cover = [
-        ['功耗拆解数据处理模板'],
-        [],
-        ['项目名称', projectLabel],
-        ['生成日期', dateLabel],
-        ['通道数量', totalRows],
-        ['模块数量', modules.length],
-        ['DCDC / LDO 数量', dcdcNames.length + ' / ' + ldoNames.length],
-        ['生成方式', '功耗续航工作台 · 项目模板管理 · 拆解模板自动生成'],
-        [],
-        ['Sheet', '说明'],
-        ['0-封面', '项目信息与模板说明'],
-        ['1_电源配置表', '采样通道清单（通道设计原则 + 逐通道配置）'],
-        ['2_电源信息表', '电池信息 / SMPS 效率表 / LDO 效率表；SMPS 效率按实测电流插值'],
-        ['3_功耗采集数据表', '采集数据汇总；Total Efficiency / Power @VBATT mW / Include in Sum? / Power in Sum(mW) 全部为公式'],
-        ['4-统计', '按模块、子模块 SUMIFS 汇总（电池端 / 负载端 / 效率），含合计行列'],
-        ['5-测试原始数据', '粘贴测试仪导出的原始数据（列名与 6-QEPM原始数据 一致）'],
-        ['6-QEPM原始数据', '粘贴 QEPM 导出的原始数据，列名按 _I / _P / _V 顺序生成'],
-        ['附录-DOU测试场景', 'DOU 测试场景记录'],
-        [],
-        ['填写顺序', '1. 补 2_电源信息表 的电压与效率 → 2. 用 5/6 表粘贴实测数据 → 3. 在 3 表标 Y/N 决定是否纳入汇总 → 4. 查看 4-统计'],
-        ['模板结构版本', TEMPLATE_LAYOUT_VERSION],
-        ['结构说明', '3_功耗采集数据表固定 23 列（A-W，无采样通道 NI 列）；调整列结构时需同步升级页面预览解析并更新本版本号'],
-      ];
+      // ---------- 0-封面（对齐参考模板：项目 / 拆分场景 / 软件版本） ----------
+      const cover = [];
+      put(cover, 7, 1, '项目：');
+      put(cover, 7, 2, projectLabel);
+      put(cover, 8, 1, '拆分场景：');
+      put(cover, 8, 2, '模板');
+      put(cover, 9, 1, '软件版本：');
+      put(cover, 9, 2, '-');
       workbook.SheetNames.push('0-封面');
       workbook.Sheets['0-封面'] = scSheetFromAoa(cover, {
-        cols: [{ wch: 20 }, { wch: 56 }, { wch: 18 }, { wch: 18 }],
-        merges: [{ s: { r: 0, c: 0 }, e: { r: 0, c: 3 } }, { s: { r: 19, c: 1 }, e: { r: 19, c: 3 } }],
+        cols: [{ wch: 14 }, { wch: 22 }, { wch: 14 }, { wch: 14 }],
+        merges: [{ s: { r: 0, c: 0 }, e: { r: 0, c: 3 } }, { s: { r: 1, c: 0 }, e: { r: 1, c: 3 } },
+          { s: { r: 2, c: 0 }, e: { r: 2, c: 3 } }, { s: { r: 3, c: 0 }, e: { r: 3, c: 3 } }, { s: { r: 4, c: 0 }, e: { r: 4, c: 3 } }],
       });
 
-      // ---------- 1_电源配置表（纯数据，无公式） ----------
+      // ---------- 1_电源配置表（纯数据，无公式；A-P 16 列，含 NI） ----------
       const configAoa = [[POWER_CONFIG_NOTES], POWER_CONFIG_HEADERS];
       channels.forEach((row) => {
         configAoa.push(POWER_CONFIG_FIELDS.map((key) => scSheetValue(row, key)));
       });
       workbook.SheetNames.push('1_电源配置表');
       workbook.Sheets['1_电源配置表'] = scSheetFromAoa(configAoa, {
-        cols: [{ wch: 14 }, { wch: 14 }, { wch: 16 }, { wch: 22 }, { wch: 10 }, { wch: 24 }, { wch: 26 }, { wch: 26 }, { wch: 10 }, { wch: 12 }, { wch: 14 }, { wch: 16 }, { wch: 18 }, { wch: 18 }, { wch: 20 }],
-        merges: [{ s: { r: 0, c: 0 }, e: { r: 0, c: 14 } }],
+        cols: [{ wch: 14 }, { wch: 14 }, { wch: 16 }, { wch: 22 }, { wch: 10 }, { wch: 24 }, { wch: 26 }, { wch: 26 }, { wch: 10 }, { wch: 12 }, { wch: 14 }, { wch: 14 }, { wch: 18 }, { wch: 18 }, { wch: 30 }, { wch: 18 }],
+        merges: [{ s: { r: 0, c: 0 }, e: { r: 0, c: 15 } }],
       });
 
       // ---------- 2_电源信息表（SMPS / LDO 效率，供 3 表 VLOOKUP） ----------
@@ -9051,6 +9055,7 @@ function bindEvents() {
       put(infoGrid, 6, 12, 'Itotal in Current Case (mA)');
       put(infoGrid, 6, 13, 'Efficiency in Current Case');
       put(infoGrid, 6, 14, '备注');
+      put(infoGrid, 8, 14, '备注 所有得出的电源效率-xx%用于补偿');
       SC_SMPS_LOADS.forEach((load, i) => put(infoGrid, 7, 5 + i, load));
       // SMPS 区：PMIC / Type / Voltage(V) 与各负载点效率来自模板固定数据，效率占位 0.8
       smpsRowDefs.forEach((rowDef, i) => {
@@ -9085,10 +9090,10 @@ function bindEvents() {
       const infoFormulas = [];
       smpsRowDefs.forEach((rowDef, i) => {
         const r = smpsFirst + i;
-        // 该 SMPS 在实测数据里承担的电流合计（3 表 P = DCDC 名称，N = Iavg）
+        // 该 SMPS 在实测数据里承担的电流合计（3 表 Q = DCDC 名称，O = Iavg；动态行尾）
         infoFormulas.push({
           addr: 'L' + r,
-          f: `SUMIF('3_功耗采集数据表'!$P$4:$P$${lastDataRow},$B${r},'3_功耗采集数据表'!$N$4:$N$${lastDataRow})`,
+          f: `SUMIF('3_功耗采集数据表'!$Q$4:$Q$${lastDataRow},$B${r},'3_功耗采集数据表'!$O$4:$O$${lastDataRow})`,
         });
         // 在相邻两个负载点之间线性插值求当前电流下的效率（不用数组公式，WPS/旧版 Excel 也能算）
         const at = `MATCH($L${r},$E$7:$K$7,1)`;
@@ -9129,10 +9134,12 @@ function bindEvents() {
       formatRange(workbook.Sheets['2_电源信息表'], ['M'], smpsFirst, smpsLast, '0%');
       formatRange(workbook.Sheets['2_电源信息表'], ['I'], ldoFirst, ldoLast, '0.00%');
 
-      // ---------- 3_功耗采集数据表（核心公式区） ----------
+      // ---------- 3_功耗采集数据表（24 列 A-X，核心公式区） ----------
       const acqAoa = [['Power Board Channel Allocation'], ACQ_HEADERS.slice(), ACQ_SUB_HEADERS.slice()];
       channels.forEach((row) => {
         const priority = scText(row, 'priority');
+        const moduleCode = (scText(row, 'module').match(/^(\d+)/) || [])[1] || '';
+        const defaultInclude = (priority === '必须' && moduleCode !== '00') ? 'Y' : 'N';
         acqAoa.push([
           scSheetValue(row, 'module'),
           scSheetValue(row, 'sub_module'),
@@ -9145,38 +9152,52 @@ function bindEvents() {
           scSheetValue(row, 'resistor'),
           scSheetValue(row, 'resistor_ref'),
           scSheetValue(row, 'qc_channel'),
-          '',                                        // L: 采样通道编号（QEPM）— 公式生成
-          '', '', '',                                // M/N/O: Vavg / Iavg / Pavg — 公式取实测值
-          scText(row, 'dcdc_l1') || '-',             // P: 输入电源-1级_DCDC
-          '',                                        // Q: DCDC 效率 — 公式
-          scText(row, 'ldo_l2') || '-',              // R: 输入电源-2级_LDO
-          '',                                        // S: LDO 效率 — 公式
-          '',                                        // T: Total Efficiency — 公式
-          '',                                        // U: Power @VBATT mW — 公式
-          /^必须|^必测/.test(priority) ? 'Y' : 'N',   // V: Include in Sum?（必测默认 Y）
-          '',                                        // W: Power in Sum(mW) — 公式
+          scSheetValue(row, 'ni_channel'),             // L: 采样通道NI
+          '',                                         // M: 采样通道编号（QEPM）— 公式生成
+          '', '', '',                                 // N/P/Q: Vavg / Iavg / Pavg — 公式取实测值
+          scText(row, 'dcdc_l1') || '-',              // Q: 输入电源-1级_DCDC
+          '',                                         // R: DCDC 效率 — 公式
+          scText(row, 'ldo_l2') || '-',               // S: 输入电源-2级_LDO
+          '',                                         // T: LDO 效率 — 公式
+          '',                                         // U: Total Efficiency — 公式
+          '',                                         // V: Power @VBATT mW — 公式
+          defaultInclude,                             // W: Include in Sum?（仅模块非 00 且严格“必须”默认 Y）
+          '',                                         // X: Power in Sum(mW) — 公式
         ]);
       });
 
+      // 同一 QC 通道被多行共用（合并项）时，统一映射到该 QC 首次有效行的 NET-，保证 5/6 表 HLOOKUP 能命中
+      const firstRowByQc = new Map();
+      channels.forEach((row, index) => {
+        const qc = scText(row, 'qc_channel');
+        if (qc && qc !== '-' && !firstRowByQc.has(qc)) firstRowByQc.set(qc, 4 + index);
+      });
       const acqFormulas = [];
       for (let r = 4; r <= lastDataRow; r++) {
         // QEPM 通道名 = QC 通道 + NET-（与 5/6 表的列名保持一致）
-        acqFormulas.push({ addr: 'L' + r, t: 'str', f: `IF(OR($H${r}="",$H${r}="-"),$K${r},$K${r}&"_"&$H${r})` });
-        acqFormulas.push({ addr: 'M' + r, f: `_xlfn.IFNA(HLOOKUP("*"&$L${r}&"_V",'5-测试原始数据'!$A$3:$ZZ$9,4,FALSE)/1000,0)` });
-        acqFormulas.push({ addr: 'N' + r, f: `_xlfn.IFNA(HLOOKUP("*"&$L${r}&"_I",'5-测试原始数据'!$A$3:$ZZ$9,4,FALSE),0)` });
-        acqFormulas.push({ addr: 'O' + r, f: `_xlfn.IFNA(HLOOKUP("*"&$L${r}&"_P",'5-测试原始数据'!$A$3:$ZZ$9,4,FALSE),0)` });
-        acqFormulas.push({ addr: 'Q' + r, f: `IF($P${r}="-",1,_xlfn.IFNA(VLOOKUP($P${r},${smpsLookup},12,FALSE),1))` });
-        acqFormulas.push({ addr: 'S' + r, f: `IF($R${r}="-",1,_xlfn.IFNA(VLOOKUP($R${r},${ldoLookup},8,FALSE),1))` });
-        acqFormulas.push({ addr: 'T' + r, f: `$Q${r}*$S${r}` });
-        acqFormulas.push({ addr: 'U' + r, f: `IFERROR($O${r}/$T${r},0)` });
-        acqFormulas.push({ addr: 'W' + r, f: `IF($V${r}="Y",$U${r},0)` });
+        const row = channels[r - 4] || {};
+        const qc = scText(row, 'qc_channel');
+        const firstQcRow = qc && qc !== '-' ? firstRowByQc.get(qc) : 0;
+        if (firstQcRow && firstQcRow !== r) {
+          acqFormulas.push({ addr: 'M' + r, t: 'str', f: `$K${r}&"_"&$H${firstQcRow}` });
+        } else {
+          acqFormulas.push({ addr: 'M' + r, t: 'str', f: `IF(OR($H${r}="",$H${r}="-"),$K${r},$K${r}&"_"&$H${r})` });
+        }
+        acqFormulas.push({ addr: 'N' + r, f: `IFERROR(HLOOKUP("*"&$M${r}&"_V",'5-测试原始数据'!$A$3:$ZZ$9,4,FALSE)/1000,0)` });
+        acqFormulas.push({ addr: 'O' + r, f: `IFERROR(HLOOKUP("*"&$M${r}&"_I",'5-测试原始数据'!$A$3:$ZZ$9,4,FALSE),0)` });
+        acqFormulas.push({ addr: 'P' + r, f: `IFERROR(HLOOKUP("*"&$M${r}&"_P",'5-测试原始数据'!$A$3:$ZZ$9,4,FALSE),0)` });
+        acqFormulas.push({ addr: 'R' + r, f: `IF($Q${r}="-",1,IFERROR(VLOOKUP($Q${r},${smpsLookup},12,FALSE),1))` });
+        acqFormulas.push({ addr: 'T' + r, f: `IF($S${r}="-",1,IFERROR(VLOOKUP($S${r},${ldoLookup},8,FALSE),1))` });
+        acqFormulas.push({ addr: 'U' + r, f: `$R${r}*$T${r}` });
+        acqFormulas.push({ addr: 'V' + r, f: `IFERROR($P${r}/$U${r},0)` });
+        acqFormulas.push({ addr: 'X' + r, f: `IF($W${r}="Y",$V${r},0)` });
       }
 
       workbook.SheetNames.push('3_功耗采集数据表');
       workbook.Sheets['3_功耗采集数据表'] = scSheetFromAoa(acqAoa, {
         cols: ACQ_COL_WIDTHS,
         merges: [
-          { s: { r: 0, c: 0 }, e: { r: 0, c: 22 } },
+          { s: { r: 0, c: 0 }, e: { r: 0, c: 23 } },
           { s: { r: 1, c: 0 }, e: { r: 2, c: 0 } },     // A 模块
           { s: { r: 1, c: 1 }, e: { r: 2, c: 1 } },     // B 子模块
           { s: { r: 1, c: 2 }, e: { r: 2, c: 2 } },     // C tiny模块
@@ -9184,162 +9205,233 @@ function bindEvents() {
           { s: { r: 1, c: 4 }, e: { r: 2, c: 4 } },     // E 优先级
           { s: { r: 1, c: 5 }, e: { r: 2, c: 5 } },     // F 采样通道
           { s: { r: 1, c: 6 }, e: { r: 2, c: 6 } },     // G NET+
-          { s: { r: 1, c: 11 }, e: { r: 2, c: 11 } },   // L QEPM
-          { s: { r: 1, c: 12 }, e: { r: 1, c: 14 } },   // M:O 模块（Vavg / Iavg / Pavg）
-          { s: { r: 1, c: 19 }, e: { r: 2, c: 19 } },   // T Total Efficiency
-          { s: { r: 1, c: 20 }, e: { r: 2, c: 20 } },   // U Power @VBATT
-          { s: { r: 1, c: 21 }, e: { r: 2, c: 21 } },   // V Include in Sum?
-          { s: { r: 1, c: 22 }, e: { r: 2, c: 22 } },   // W Power in Sum
+          { s: { r: 1, c: 7 }, e: { r: 2, c: 7 } },     // H NET-
+          { s: { r: 1, c: 8 }, e: { r: 2, c: 8 } },     // I 采样电阻
+          { s: { r: 1, c: 9 }, e: { r: 2, c: 9 } },     // J 电阻编号
+          { s: { r: 1, c: 10 }, e: { r: 2, c: 10 } },   // K QC
+          { s: { r: 1, c: 11 }, e: { r: 2, c: 11 } },   // L NI
+          { s: { r: 1, c: 12 }, e: { r: 2, c: 12 } },   // M QEPM
+          { s: { r: 1, c: 13 }, e: { r: 1, c: 15 } },   // N:P 模块（Vavg / Iavg / Pavg）
+          { s: { r: 1, c: 16 }, e: { r: 1, c: 17 } },   // Q:R DCDC / Efficiency
+          { s: { r: 1, c: 18 }, e: { r: 1, c: 19 } },   // S:T LDO / Efficiency
+          { s: { r: 1, c: 20 }, e: { r: 2, c: 20 } },   // U Total Efficiency
+          { s: { r: 1, c: 21 }, e: { r: 2, c: 21 } },   // V Power @VBATT
+          { s: { r: 1, c: 22 }, e: { r: 2, c: 22 } },   // W Include in Sum?
+          { s: { r: 1, c: 23 }, e: { r: 2, c: 23 } },   // X Power in Sum
         ],
       });
       applyFormulas(workbook.Sheets['3_功耗采集数据表'], acqFormulas);
       formatRange(workbook.Sheets['3_功耗采集数据表'], ['N', 'O'], 4, lastDataRow, '0.00');
-      formatRange(workbook.Sheets['3_功耗采集数据表'], ['Q', 'S', 'T'], 4, lastDataRow, '0.00%');
-      formatRange(workbook.Sheets['3_功耗采集数据表'], ['U', 'W'], 4, lastDataRow, '0.00');
+      formatRange(workbook.Sheets['3_功耗采集数据表'], ['R', 'T', 'U'], 4, lastDataRow, '0.00%');
+      formatRange(workbook.Sheets['3_功耗采集数据表'], ['V', 'X'], 4, lastDataRow, '0.00');
 
-      // ---------- 4-统计 ----------
+      // ---------- 4-统计（按参考模板结构重写：模块占比 + 各模块子模块电池端/负载端明细） ----------
       const statGrid = [];
       const colLetter = (index) => XLSX.utils.encode_col(index);
-      const lastModuleCol = modules.length;                    // 模块占 1..n 列
-      const errorColIndex = lastModuleCol;                      // 0-based
-      const totalColIndex = lastModuleCol + 1;
-      const totalColLetter = colLetter(totalColIndex);
+      const quoteFormulaText = (value) => String(value == null ? '' : value).replace(/"/g, '""');
+      const statModuleMeta = (raw) => {
+        const clean = sanitizeChannelText(raw);
+        const token = (clean.split(/\s+/)[0] || clean).trim();
+        const codeMatch = token.match(/^(\d+)/);
+        const code = codeMatch ? codeMatch[1] : '';
+        const titlePart = code ? token.replace(new RegExp('^' + code + '[\\s_-]*'), '') : token;
+        return { raw: clean, code, label: token || clean, titlePart: titlePart || token || clean };
+      };
+      const statGroups = [];
+      const statGroupMap = new Map();
+      channels.forEach((row, index) => {
+        const rawModule = sanitizeChannelText(scText(row, 'module'));
+        if (!rawModule) return;
+        if (!statGroupMap.has(rawModule)) {
+          const group = { info: statModuleMeta(rawModule), rows: [] };
+          statGroupMap.set(rawModule, group);
+          statGroups.push(group);
+        }
+        statGroupMap.get(rawModule).rows.push({
+          excelRow: 4 + index,
+          sub: sanitizeChannelText(scText(row, 'sub_module')),
+          qc: scText(row, 'qc_channel'),
+        });
+      });
+      const statActiveGroups = statGroups.filter((group) => group.rows.some((item) => item.qc && item.qc !== '-'));
+      const statMerges = [];
+      const statFormulas = [];
+      const statSectionTitleRows = [];
+      const statSectionSubTitleRows = [];
+      const statSectionHeaderRows = [];
+      const statSectionDataRows = [];
+      const summaryModules = statActiveGroups;
+      const errorColIndex = summaryModules.length;
       const errorColLetter = colLetter(errorColIndex);
-      const moduleLetters = modules.map((_, i) => colLetter(i));
+      const moduleLetters = summaryModules.map((_, index) => colLetter(index));
 
       put(statGrid, 1, 1, '1. 模块占比');
       put(statGrid, 2, 1, '折算到电池端_mW@VBAT(含电源效率，电源效率存在误差)');
       put(statGrid, 6, 1, '负载端_mW@负载(无电源效率)');
       put(statGrid, 10, 1, '负载端/电池端效率_%');
-
-      // 三个小节共用同一套表头：模块列 + ERROR + 合计
       [3, 7, 11].forEach((headerRow) => {
-        modules.forEach((name, i) => put(statGrid, headerRow, i + 1, name));
+        summaryModules.forEach((group, index) => put(statGrid, headerRow, index + 1, group.info.label));
         put(statGrid, headerRow, errorColIndex + 1, 'ERROR');
-        put(statGrid, headerRow, totalColIndex + 1, '合计');
       });
-
-      const statFormulas = [];
-      const sections = [
-        { dataRow: 4, headerRow: 3, rng: rngW },   // 折算到电池端（Power in Sum）
-        { dataRow: 8, headerRow: 7, rng: rngO },   // 负载端（Pavg）
-      ];
-      sections.forEach((section) => {
-        const r = section.dataRow;
-        modules.forEach((name, i) => {
-          const letter = moduleLetters[i];
-          statFormulas.push({
-            addr: `${letter}${r}`,
-            f: `SUMIFS(${section.rng},${rngA},${letter}$${section.headerRow})`,
-          });
-        });
-        statFormulas.push({ addr: `${totalColLetter}${r}`, f: `SUM(${section.rng})` });
-        statFormulas.push({ addr: `${errorColLetter}${r}`, f: `${totalColLetter}${r}-SUM(${moduleLetters[0]}${r}:${moduleLetters[moduleLetters.length - 1]}${r})` });
+      [2, 6, 10].forEach((rowNumber) => {
+        statMerges.push({ s: { r: rowNumber - 1, c: 0 }, e: { r: rowNumber - 1, c: Math.max(errorColIndex, 0) } });
       });
-      // 效率小节 = 负载端 / 电池端
-      modules.forEach((name, i) => {
-        const letter = moduleLetters[i];
+      const findModule00TargetRow = (group) => {
+        const vph = group.rows.find((item) => /VPH/i.test(item.sub));
+        if (vph) return vph.excelRow;
+        const valid = group.rows.find((item) => item.qc && item.qc !== '-');
+        return (valid || group.rows[0]).excelRow;
+      };
+      summaryModules.forEach((group, index) => {
+        const letter = moduleLetters[index];
+        if (group.info.code === '00') {
+          const targetRow = findModule00TargetRow(group);
+          statFormulas.push({ addr: `${letter}4`, f: `'3_功耗采集数据表'!V${targetRow}` });
+          statFormulas.push({ addr: `${letter}8`, f: `'3_功耗采集数据表'!P${targetRow}` });
+          return;
+        }
+        const moduleCrit = group.info.code ? group.info.code + '*' : group.info.raw;
+        const critExpr = `"${quoteFormulaText(moduleCrit)}"`;
+        statFormulas.push({ addr: `${letter}4`, f: `SUMIFS(${rngX},${rngA},${critExpr},${rngW},"Y")` });
+        statFormulas.push({ addr: `${letter}8`, f: `SUMIFS(${rngP},${rngA},${critExpr},${rngW},"Y")` });
+      });
+      if (summaryModules.length > 1) {
+        const lastModuleLetter = moduleLetters[moduleLetters.length - 1];
+        statFormulas.push({ addr: `${errorColLetter}4`, f: `${moduleLetters[0]}4-SUM(B4:${lastModuleLetter}4)` });
+        statFormulas.push({ addr: `${errorColLetter}8`, f: `${moduleLetters[0]}8-SUM(B8:${lastModuleLetter}8)` });
+      } else if (summaryModules.length === 1) {
+        statFormulas.push({ addr: `${errorColLetter}4`, f: `0` });
+        statFormulas.push({ addr: `${errorColLetter}8`, f: `0` });
+      }
+      moduleLetters.concat([errorColLetter]).forEach((letter) => {
         statFormulas.push({ addr: `${letter}12`, f: `IFERROR(${letter}8/${letter}4,0)` });
       });
-      statFormulas.push({ addr: `${totalColLetter}12`, f: `IFERROR(${totalColLetter}8/${totalColLetter}4,0)` });
-      statFormulas.push({ addr: `${errorColLetter}12`, f: `IFERROR(${errorColLetter}8/${errorColLetter}4,0)` });
 
-      // 2. 子模块明细：SUMIFS 汇总 + 合计行
-      const pairs = [];
-      const seenPair = new Set();
-      channels.forEach((row) => {
-        const moduleName = scText(row, 'module');
-        const subName = scText(row, 'sub_module');
-        const key = moduleName + '\u0000' + subName;
-        if (seenPair.has(key)) return;
-        seenPair.add(key);
-        pairs.push([moduleName, subName]);
-      });
+      // 子模块占比：按参考模板，00_VBAT / 01_PMIC 仅进总览，其余模块逐块列子模块；
+      // 3 表 A/B 未合并，可直接用 SUMIFS 按模块前缀 + 子模块名匹配，避免参考模板 OFFSET/MATCH 的合并单元格/旧行号错误。
+      const detailGroups = statActiveGroups.filter((group) => group.info.code !== '00' && group.info.code !== '01');
+      let statRow = 14;
+      let statDetailNo = 2;
+      let statMaxCols = Math.max(errorColIndex + 1, 1);
+      detailGroups.forEach((group) => {
+        const subs = [];
+        const seenSubs = new Set();
+        group.rows.forEach((item) => {
+          if (!item.sub || item.sub === '-' || seenSubs.has(item.sub)) return;
+          seenSubs.add(item.sub);
+          subs.push(item.sub);
+        });
+        if (!subs.length) return;
+        const maxCol = subs.length;
+        statMaxCols = Math.max(statMaxCols, maxCol);
+        const moduleCrit = group.info.code ? group.info.code + '*' : group.info.raw;
+        const critExpr = `"${quoteFormulaText(moduleCrit)}"`;
+        const sectionTitle = `${statDetailNo}. ${group.info.titlePart}占比`;
+        statDetailNo += 1;
 
-      const detailTitleRow = 14;
-      const detailHeadRow = 15;
-      const detailFirstRow = 16;
-      put(statGrid, detailTitleRow, 1, '2. 子模块明细（SUMIFS 汇总，含合计行）');
-      ['模块', '子模块', '折算到电池端_mW', '负载端_mW', '负载端/电池端效率_%', '通道数']
-        .forEach((label, i) => put(statGrid, detailHeadRow, i + 1, label));
-      // 「模块」列会按块纵向合并，合并后只有块首行有值，所以公式统一引用块首单元格（$A$块首行）
-      let moduleBlockStartRow = detailFirstRow;
-      pairs.forEach((pair, i) => {
-        const r = detailFirstRow + i;
-        const moduleLabel = pair[0] || '（未填写模块）';
-        const previousLabel = i > 0 ? (pairs[i - 1][0] || '（未填写模块）') : null;
-        if (i === 0 || moduleLabel !== previousLabel) moduleBlockStartRow = r;
-        const moduleRef = `$A$${moduleBlockStartRow}`;
-        put(statGrid, r, 1, moduleLabel);
-        put(statGrid, r, 2, pair[1] || '（未填写子模块）');
-        statFormulas.push({ addr: `C${r}`, f: `SUMIFS(${rngW},${rngA},${moduleRef},${rngB},$B${r})` });
-        statFormulas.push({ addr: `D${r}`, f: `SUMIFS(${rngO},${rngA},${moduleRef},${rngB},$B${r})` });
-        statFormulas.push({ addr: `E${r}`, f: `IFERROR(D${r}/C${r},0)` });
-        statFormulas.push({ addr: `F${r}`, f: `COUNTIFS(${rngA},${moduleRef},${rngB},$B${r})` });
+        put(statGrid, statRow, 1, sectionTitle);
+        if (maxCol > 1) statMerges.push({ s: { r: statRow - 1, c: 0 }, e: { r: statRow - 1, c: maxCol - 1 } });
+        statSectionTitleRows.push(statRow);
+        statRow += 1;
+
+        // 电池端块（Power in Sum + Include="Y"）
+        put(statGrid, statRow, 1, '折算到电池端_mW@VBAT(含电源效率，电源效率存在误差)');
+        if (maxCol > 1) statMerges.push({ s: { r: statRow - 1, c: 0 }, e: { r: statRow - 1, c: maxCol - 1 } });
+        statSectionSubTitleRows.push(statRow);
+        statRow += 1;
+        const batteryCodesRow = statRow;
+        subs.forEach((_, index) => put(statGrid, statRow, index + 1, `${group.info.code ? group.info.code + '_' : ''}${String(index).padStart(2, '0')}`));
+        statSectionHeaderRows.push(statRow);
+        statRow += 1;
+        const batteryNamesRow = statRow;
+        subs.forEach((sub, index) => put(statGrid, statRow, index + 1, sub));
+        statSectionHeaderRows.push(statRow);
+        statRow += 1;
+        subs.forEach((_, index) => {
+          const letter = colLetter(index);
+          statFormulas.push({
+            addr: `${letter}${statRow}`,
+            f: `SUMIFS(${rngX},${rngA},${critExpr},${rngB},${letter}${batteryNamesRow}&"*",${rngW},"Y")`,
+          });
+        });
+        statSectionDataRows.push(statRow);
+        statRow += 2;
+
+        // 负载端块（Pavg + Include="Y"）
+        put(statGrid, statRow, 1, '负载端_mW@负载(无电源效率)');
+        if (maxCol > 1) statMerges.push({ s: { r: statRow - 1, c: 0 }, e: { r: statRow - 1, c: maxCol - 1 } });
+        statSectionSubTitleRows.push(statRow);
+        statRow += 1;
+        const loadCodesRow = statRow;
+        subs.forEach((_, index) => put(statGrid, statRow, index + 1, `${group.info.code ? group.info.code + '_' : ''}${String(index).padStart(2, '0')}`));
+        statSectionHeaderRows.push(statRow);
+        statRow += 1;
+        const loadNamesRow = statRow;
+        subs.forEach((sub, index) => put(statGrid, statRow, index + 1, sub));
+        statSectionHeaderRows.push(statRow);
+        statRow += 1;
+        subs.forEach((_, index) => {
+          const letter = colLetter(index);
+          statFormulas.push({
+            addr: `${letter}${statRow}`,
+            f: `SUMIFS(${rngP},${rngA},${critExpr},${rngB},${letter}${loadNamesRow}&"*",${rngW},"Y")`,
+          });
+        });
+        statSectionDataRows.push(statRow);
+        statRow += 2;
       });
-      if (pairs.length) {
-        const detailLastRow = detailFirstRow + pairs.length - 1;
-        const sumRow = detailLastRow + 1;
-        put(statGrid, sumRow, 1, '合计');
-        put(statGrid, sumRow, 2, pairs.length + ' 组');
-        statFormulas.push({ addr: `C${sumRow}`, f: `SUM(C${detailFirstRow}:C${detailLastRow})` });
-        statFormulas.push({ addr: `D${sumRow}`, f: `SUM(D${detailFirstRow}:D${detailLastRow})` });
-        statFormulas.push({ addr: `E${sumRow}`, f: `IFERROR(D${sumRow}/C${sumRow},0)` });
-        statFormulas.push({ addr: `F${sumRow}`, f: `SUM(F${detailFirstRow}:F${detailLastRow})` });
-      } else {
-        put(statGrid, detailFirstRow, 1, '（尚未提炼模块信息，请先在 1_电源配置表 填写「模块」「子模块」列）');
-      }
 
       workbook.SheetNames.push('4-统计');
       workbook.Sheets['4-统计'] = scSheetFromAoa(statGrid, {
-        cols: [{ wch: 18 }, { wch: 18 }, { wch: 16 }, { wch: 16 }, { wch: 20 }, { wch: 10 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 12 }, { wch: 14 }],
-        merges: [
-          { s: { r: 0, c: 0 }, e: { r: 0, c: Math.max(totalColIndex, 5) } },
-          { s: { r: 5, c: 0 }, e: { r: 5, c: Math.max(totalColIndex, 5) } },
-          { s: { r: 9, c: 0 }, e: { r: 9, c: Math.max(totalColIndex, 5) } },
-          { s: { r: detailTitleRow - 1, c: 0 }, e: { r: detailTitleRow - 1, c: 5 } },
-        ],
+        cols: Array.from({ length: statMaxCols }, (_, index) => ({ wch: index === 0 ? 15 : 14 })),
+        merges: statMerges,
       });
       applyFormulas(workbook.Sheets['4-统计'], statFormulas);
-      formatRange(workbook.Sheets['4-统计'], moduleLetters.concat([errorColLetter, totalColLetter]), 4, 4, '0.00');
-      formatRange(workbook.Sheets['4-统计'], moduleLetters.concat([errorColLetter, totalColLetter]), 8, 8, '0.00');
-      formatRange(workbook.Sheets['4-统计'], moduleLetters.concat([errorColLetter, totalColLetter]), 12, 12, '0.0%');
-      formatRange(workbook.Sheets['4-统计'], ['C', 'D'], detailFirstRow, detailFirstRow + Math.max(pairs.length, 1), '0.00');
-      formatRange(workbook.Sheets['4-统计'], ['E'], detailFirstRow, detailFirstRow + Math.max(pairs.length, 1), '0.00%');
-      formatRange(workbook.Sheets['4-统计'], ['F'], detailFirstRow, detailFirstRow + Math.max(pairs.length, 1), '0');
+      formatRange(workbook.Sheets['4-统计'], moduleLetters.concat([errorColLetter]), 4, 4, '0.00');
+      formatRange(workbook.Sheets['4-统计'], moduleLetters.concat([errorColLetter]), 8, 8, '0.00');
+      formatRange(workbook.Sheets['4-统计'], moduleLetters.concat([errorColLetter]), 12, 12, '0.0%');
+      statSectionDataRows.forEach((r) => {
+        formatRange(workbook.Sheets['4-统计'], Array.from({ length: statMaxCols }, (_, index) => colLetter(index)), r, r, '0.00');
+      });
 
       // ---------- 5-测试原始数据 / 6-QEPM原始数据 ----------
-      // 第 4 行是 EPM 映射，第 5 行留空，第 6 行是各通道均值 → 3_功耗采集数据表 的
-      // HLOOKUP(...,$A$3:$ZZ$9,4,...) 取的就是第 6 行（数组内第 4 行）。
+      // 5 表完全镜像 6 表（第 1 行元数据、第 3 行表头、第 4 行 EPM 映射），第 6 行给各列均值；
+      // 3_ 表的 HLOOKUP(...,$A$3:$ZZ$9,4) 取的就是 5 表第 6 行。5/6 列数必须严格一致。
+      const totalRawCols = 1 + channelNames.length * 3 + 1; // Time Offset + 3*通道 + System Messages
       const testRawAoa = buildQepmSheetAoa(channelNames);
       testRawAoa.push([]);
-      const avgRow = new Array(testRawAoa[2].length).fill('');
-      avgRow[0] = '均值(AVERAGE)';
-      testRawAoa.push(avgRow);
+      testRawAoa.push(new Array(totalRawCols).fill(''));
       const testRawFormulas = [];
-      for (let c = 2; c <= testRawAoa[2].length; c++) {
+      for (let c = 1; c <= Math.min(11, totalRawCols); c++) {
         const letter = XLSX.utils.encode_col(c - 1);
-        testRawFormulas.push({ addr: `${letter}6`, f: `AVERAGE('6-QEPM原始数据'!${letter}5:${letter}100000)` });
+        testRawFormulas.push({ addr: `${letter}1`, f: `'6-QEPM原始数据'!${letter}1` });
       }
+      for (let c = 1; c <= totalRawCols; c++) {
+        const letter = XLSX.utils.encode_col(c - 1);
+        testRawFormulas.push({ addr: `${letter}3`, f: `'6-QEPM原始数据'!${letter}3` });
+        testRawFormulas.push({ addr: `${letter}4`, f: `'6-QEPM原始数据'!${letter}4` });
+      }
+      for (let c = 2; c <= totalRawCols; c++) {
+        const letter = XLSX.utils.encode_col(c - 1);
+        // 空列 AVERAGE 会返回 #DIV/0!，直接传给 3 表 HLOOKUP 会变成 #DIV/0!，故用 IFERROR 归 0
+        testRawFormulas.push({
+          addr: `${letter}6`,
+          f: `IFERROR(AVERAGE('6-QEPM原始数据'!${letter}5:${letter}100000),0)`,
+        });
+      }
+      const rawCols = [{ wch: 12 }]
+        .concat(channelNames.flatMap(() => [{ wch: 14 }, { wch: 14 }, { wch: 12 }]))
+        .concat([{ wch: 16 }]);
       workbook.SheetNames.push('5-测试原始数据');
-      workbook.Sheets['5-测试原始数据'] = scSheetFromAoa(testRawAoa);
+      workbook.Sheets['5-测试原始数据'] = scSheetFromAoa(testRawAoa, { cols: rawCols });
       applyFormulas(workbook.Sheets['5-测试原始数据'], testRawFormulas);
 
       workbook.SheetNames.push('6-QEPM原始数据');
-      workbook.Sheets['6-QEPM原始数据'] = scSheetFromAoa(buildQepmSheetAoa(channelNames), {
-        cols: [{ wch: 12 }].concat(channelNames.flatMap(() => [{ wch: 14 }, { wch: 14 }, { wch: 12 }])),
-      });
+      workbook.Sheets['6-QEPM原始数据'] = scSheetFromAoa(buildQepmSheetAoa(channelNames), { cols: rawCols });
 
-      // ---------- 附录-DOU测试场景 ----------
-      const appendixAoa = [
-        ['DOU 测试场景'],
-        ['测试场景', '场景说明', '对应模块', '备注'],
-        ['（待补充）', '', '', ''],
-      ];
+      // ---------- 附录-DOU测试场景（参考模板为空表，预留记录区） ----------
       workbook.SheetNames.push('附录-DOU测试场景');
-      workbook.Sheets['附录-DOU测试场景'] = scSheetFromAoa(appendixAoa, {
-        cols: [{ wch: 20 }, { wch: 46 }, { wch: 20 }, { wch: 24 }],
-      });
+      workbook.Sheets['附录-DOU测试场景'] = XLSX.utils.aoa_to_sheet([]);
 
       // ---------- 统一套用样式：合并单元格 / 表头配色 / 优先级条件色 / 列宽 / 冻结窗格 ----------
       // 分组交替色：同一模块内的通道保持同色，换模块换色（原模板按板卡/模块分组交替取样）
@@ -9357,23 +9449,16 @@ function bindEvents() {
 
       // --- 0-封面 ---
       const coverSheet = workbook.Sheets['0-封面'];
-      styleRange(coverSheet, 1, 1, 1, 4, scStyle({ fill: SC_COLOR.headerBlue, bold: true, size: 16, name: '黑体' }));
-      styleRange(coverSheet, 3, 1, 8, 1, scStyle({ fill: SC_COLOR.headerBlue, bold: true }));
-      styleRange(coverSheet, 3, 2, 8, 2, scStyle({ h: 'left' }));
-      styleRange(coverSheet, 10, 1, 10, 2, scStyle({ fill: SC_COLOR.headerBlue, bold: true }));
-      styleRange(coverSheet, 11, 1, 18, 2, scStyle({ h: 'left', wrap: true }));
-      styleRange(coverSheet, 20, 1, 20, 4, scStyle({ h: 'left', wrap: true }));
-      setRowHeight(coverSheet, 1, 32);
-      setRowHeight(coverSheet, 20, 30);
+      styleRange(coverSheet, 7, 1, 9, 1, scStyle({ fill: SC_COLOR.headerBlue, bold: true, h: 'left' }));
 
-      // --- 1_电源配置表：表头浅蓝，A/B/C 青绿，D 浅黄，K 采样通道按分组交替 ---
+      // --- 1_电源配置表：A-P 16 列，表头浅蓝，A/B/C 青绿，D 浅黄，K/L 采样通道按分组交替 ---
       const configSheet = workbook.Sheets['1_电源配置表'];
       const configLastRow = 2 + channels.length;
       configSheet['!cols'] = [{ wch: 14 }, { wch: 14 }, { wch: 16 }, { wch: 22 }, { wch: 10 },
         { wch: 22 }, { wch: 24 }, { wch: 24 }, { wch: 10 }, { wch: 12 },
-        { wch: 16 }, { wch: 18 }, { wch: 20 }, { wch: 30 }, { wch: 16 }];
-      styleRange(configSheet, 1, 1, 1, 15, scStyle({ fill: SC_COLOR.headerBlue, bold: true, h: 'left', wrap: true }));
-      styleRange(configSheet, 2, 1, 2, 15, scStyle({ fill: SC_COLOR.headerBlue, bold: true, wrap: true }));
+        { wch: 16 }, { wch: 16 }, { wch: 20 }, { wch: 20 }, { wch: 30 }, { wch: 18 }];
+      styleRange(configSheet, 1, 1, 1, 16, scStyle({ fill: SC_COLOR.headerBlue, bold: true, h: 'left', wrap: true }));
+      styleRange(configSheet, 2, 1, 2, 16, scStyle({ fill: SC_COLOR.headerBlue, bold: true, wrap: true }));
       channels.forEach((row, index) => {
         const r = 3 + index;
         styleRange(configSheet, r, 1, r, 3, scStyle({ fill: SC_COLOR.teal, wrap: true }));
@@ -9381,10 +9466,14 @@ function bindEvents() {
         styleCell(configSheet, r, 5, scStyle({ fill: priorityFillOf(row), bold: scText(row, 'priority') === '必须' }));
         styleRange(configSheet, r, 6, r, 10, scStyle({ fill: SC_COLOR.white }));
         styleCell(configSheet, r, 11, scStyle({
+          fill: groupParity.get(r) ? SC_COLOR.channelAlt : SC_COLOR.channelA,
+          color: SC_COLOR.fontDark,
+        }));
+        styleCell(configSheet, r, 12, scStyle({
           fill: groupParity.get(r) ? SC_COLOR.channelAlt : SC_COLOR.channelB,
           color: SC_COLOR.fontDark,
         }));
-        styleRange(configSheet, r, 12, r, 15, scStyle({ fill: SC_COLOR.white }));
+        styleRange(configSheet, r, 13, r, 16, scStyle({ fill: SC_COLOR.white }));
         setRowHeight(configSheet, r, 22);
       });
       setRowHeight(configSheet, 1, 42);
@@ -9421,15 +9510,11 @@ function bindEvents() {
         infoMerges.push({ s: { r: ldoTitleRow - 1, c: 0 }, e: { r: ldoTitleRow - 1, c: 8 } });
       }
 
-      // --- 3_功耗采集数据表：灰表头 + 青绿模块区 + 黄色采集区 + 绿色效率列 ---
+      // --- 3_功耗采集数据表：A-X 24 列，灰表头 + 青绿模块区 + 黄色采集区 + 绿色效率列 ---
       const acqSheet = workbook.Sheets['3_功耗采集数据表'];
-      acqSheet['!cols'] = [{ wch: 16 }, { wch: 14 }, { wch: 16 }, { wch: 20 }, { wch: 10 },
-        { wch: 18 }, { wch: 22 }, { wch: 22 }, { wch: 10 }, { wch: 12 },
-        { wch: 14 }, { wch: 22 }, { wch: 11 }, { wch: 11 }, { wch: 11 },
-        { wch: 18 }, { wch: 11 }, { wch: 18 }, { wch: 11 },
-        { wch: 13 }, { wch: 15 }, { wch: 13 }, { wch: 15 }];
-      styleRange(acqSheet, 1, 1, 1, 23, scStyle({ fill: SC_COLOR.headerGray, bold: true }));
-      styleRange(acqSheet, 2, 1, 3, 23, scStyle({ fill: SC_COLOR.headerGray, bold: true, wrap: true }));
+      acqSheet['!cols'] = ACQ_COL_WIDTHS;
+      styleRange(acqSheet, 1, 1, 1, 24, scStyle({ fill: SC_COLOR.headerGray, bold: true }));
+      styleRange(acqSheet, 2, 1, 3, 24, scStyle({ fill: SC_COLOR.headerGray, bold: true, wrap: true }));
       channels.forEach((row, index) => {
         const r = 4 + index;
         const alt = groupParity.get(r);
@@ -9439,62 +9524,67 @@ function bindEvents() {
         styleRange(acqSheet, r, 6, r, 10, scStyle({ fill: SC_COLOR.white, name: 'Times New Roman' }));
         styleCell(acqSheet, r, 11, scStyle({ fill: alt ? SC_COLOR.channelAlt : SC_COLOR.channelA, color: SC_COLOR.fontDark }));
         styleCell(acqSheet, r, 12, scStyle({ fill: alt ? SC_COLOR.channelAlt : SC_COLOR.channelB, color: SC_COLOR.fontDark }));
-        styleRange(acqSheet, r, 13, r, 15, scStyle({ fill: SC_COLOR.yellow, name: 'Times New Roman' }));
-        styleCell(acqSheet, r, 16, scStyle({ fill: SC_COLOR.white }));
-        styleCell(acqSheet, r, 17, scStyle({ fill: SC_COLOR.green, name: 'Times New Roman' }));
-        styleCell(acqSheet, r, 18, scStyle({ fill: SC_COLOR.white }));
-        styleCell(acqSheet, r, 19, scStyle({ fill: SC_COLOR.green, name: 'Times New Roman' }));
-        styleRange(acqSheet, r, 20, r, 23, scStyle({ fill: SC_COLOR.white, name: 'Times New Roman' }));
+        styleCell(acqSheet, r, 13, scStyle({ fill: SC_COLOR.white, name: 'Times New Roman' }));
+        styleRange(acqSheet, r, 14, r, 16, scStyle({ fill: SC_COLOR.yellow, name: 'Times New Roman' }));
+        styleCell(acqSheet, r, 17, scStyle({ fill: SC_COLOR.white }));
+        styleCell(acqSheet, r, 18, scStyle({ fill: SC_COLOR.green, name: 'Times New Roman' }));
+        styleCell(acqSheet, r, 19, scStyle({ fill: SC_COLOR.white }));
+        styleCell(acqSheet, r, 20, scStyle({ fill: SC_COLOR.green, name: 'Times New Roman' }));
+        styleCell(acqSheet, r, 21, scStyle({ fill: SC_COLOR.green, name: 'Times New Roman' }));
+        styleCell(acqSheet, r, 22, scStyle({ fill: SC_COLOR.green, name: 'Times New Roman' }));
+        styleCell(acqSheet, r, 23, scStyle({ fill: SC_COLOR.white }));
+        styleCell(acqSheet, r, 24, scStyle({ fill: SC_COLOR.green, name: 'Times New Roman' }));
         setRowHeight(acqSheet, r, 25);
       });
       setRowHeight(acqSheet, 1, 26.4);
       setRowHeight(acqSheet, 2, 34);
       setRowHeight(acqSheet, 3, 22);
       acqSheet['!freeze'] = 'N4';
-      // 注意：3 表的 A/B 列不做纵向合并——4-统计 的 SUMIFS/COUNTIFS 要按「模块+子模块」逐行匹配，
-      // 合并后非块首行的值为空会统计不到；1-表（无公式）和 4-统计（仅展示）才做合并。
+      // 注意：3 表的 A/B 列不做纵向合并——4-统计 的 SUMIFS 要按「模块+子模块」逐行匹配；
+      // 合并后非块首行的值为空会统计不到；1-表（无公式）做显示型合并。
 
       // --- 4-统计：小节标题浅蓝、表头与数据浅绿 ---
       const statSheet = workbook.Sheets['4-统计'];
-      const statLastCol = Math.max(totalColIndex + 1, 6);
+      const statLastCol = Math.max(statMaxCols, 1);
       styleRange(statSheet, 1, 1, 1, statLastCol, scStyle({ bold: true, h: 'left', border: false }));
-      [2, 6, 10, 14].forEach((r) => {
+      [2, 6, 10].forEach((r) => {
         styleRange(statSheet, r, 1, r, statLastCol, scStyle({ fill: SC_COLOR.sectionBlue, bold: true, h: 'left' }));
         setRowHeight(statSheet, r, 24);
       });
-      [3, 7, 11, 15].forEach((r) => {
+      [3, 7, 11].forEach((r) => {
         styleRange(statSheet, r, 1, r, statLastCol, scStyle({ fill: SC_COLOR.green, bold: true, wrap: true }));
         setRowHeight(statSheet, r, 24);
       });
       [4, 8, 12].forEach((r) => styleRange(statSheet, r, 1, r, statLastCol, scStyle({ fill: SC_COLOR.green })));
-      const statDetailLast = 16 + Math.max(pairs.length, 1) - 1;
-      styleRange(statSheet, 16, 1, statDetailLast + (pairs.length ? 1 : 0), statLastCol, scStyle({ fill: SC_COLOR.white }));
-      if (pairs.length) {
-        const sumRow = statDetailLast + 1;
-        styleRange(statSheet, sumRow, 1, sumRow, statLastCol, scStyle({ fill: SC_COLOR.green, bold: true }));
-        // 子模块明细的「模块」列按连续相同模块名纵向合并（与 1_电源配置表 的 A/B/C 列同一套逻辑）
-        mergeRepeatedRows(statSheet, 16, statDetailLast, 1, [1]);
-      }
+      statSectionTitleRows.forEach((r) => {
+        styleRange(statSheet, r, 1, r, statLastCol, scStyle({ fill: SC_COLOR.sectionBlue, bold: true, h: 'left' }));
+        setRowHeight(statSheet, r, 24);
+      });
+      statSectionSubTitleRows.forEach((r) => {
+        styleRange(statSheet, r, 1, r, statLastCol, scStyle({ fill: SC_COLOR.sectionBlue, bold: true, h: 'left' }));
+        setRowHeight(statSheet, r, 22);
+      });
+      statSectionHeaderRows.forEach((r) => {
+        styleRange(statSheet, r, 1, r, statLastCol, scStyle({ fill: SC_COLOR.green, bold: true, wrap: true }));
+      });
+      statSectionDataRows.forEach((r) => {
+        styleRange(statSheet, r, 1, r, statLastCol, scStyle({ fill: SC_COLOR.green }));
+      });
 
-      // --- 5-测试原始数据 / 6-QEPM原始数据：只给表头加灰底，方便粘贴时对齐 ---
+      // --- 5-测试原始数据 / 6-QEPM原始数据：表头灰底、EPM 行浅黄、均值行浅绿 ---
       const testSheet = workbook.Sheets['5-测试原始数据'];
       if (testSheet) {
-        styleRange(testSheet, 1, 1, 1, Math.max(channelNames.length * 3 + 1, 1), scStyle({ fill: SC_COLOR.headerGray, bold: true, border: false, h: 'left' }));
-        styleRange(testSheet, 3, 1, 3, Math.max(channelNames.length * 3 + 1, 1), scStyle({ fill: SC_COLOR.headerGray, bold: true, border: false }));
-        styleRange(testSheet, 4, 1, 4, Math.max(channelNames.length * 3 + 1, 1), scStyle({ fill: SC_COLOR.yellow, border: false }));
-        styleRange(testSheet, 6, 1, 6, Math.max(channelNames.length * 3 + 1, 1), scStyle({ fill: SC_COLOR.green, bold: true, border: false }));
+        styleRange(testSheet, 1, 1, 1, Math.min(11, totalRawCols), scStyle({ fill: SC_COLOR.green, bold: true, border: false, h: 'left' }));
+        styleRange(testSheet, 3, 1, 3, totalRawCols, scStyle({ fill: SC_COLOR.headerGray, bold: true, border: false }));
+        styleRange(testSheet, 4, 1, 4, totalRawCols, scStyle({ fill: SC_COLOR.yellow, border: false }));
+        styleRange(testSheet, 6, 1, 6, totalRawCols, scStyle({ fill: SC_COLOR.green, bold: true, border: false }));
         setRowHeight(testSheet, 3, 24);
       }
       const qepmSheet = workbook.Sheets['6-QEPM原始数据'];
       if (qepmSheet) {
-        styleRange(qepmSheet, 3, 1, 3, Math.max(channelNames.length * 3 + 1, 1), scStyle({ fill: SC_COLOR.headerGray, bold: true, border: false }));
-      }
-
-      // --- 附录-DOU测试场景 ---
-      const appendixSheet = workbook.Sheets['附录-DOU测试场景'];
-      if (appendixSheet) {
-        styleRange(appendixSheet, 1, 1, 1, 4, scStyle({ bold: true, h: 'left', border: false }));
-        styleRange(appendixSheet, 2, 1, 2, 4, scStyle({ fill: SC_COLOR.headerBlue, bold: true }));
+        styleRange(qepmSheet, 1, 1, 1, Math.min(11, totalRawCols), scStyle({ fill: SC_COLOR.green, bold: true, border: false, h: 'left' }));
+        styleRange(qepmSheet, 3, 1, 3, totalRawCols, scStyle({ fill: SC_COLOR.headerGray, bold: true, border: false }));
+        styleRange(qepmSheet, 4, 1, 4, totalRawCols, scStyle({ fill: SC_COLOR.yellow, border: false }));
       }
 
       return workbook;
