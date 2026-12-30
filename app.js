@@ -7546,7 +7546,6 @@ function bindEvents() {
       { key: 'resistor', label: '采样电阻' },
       { key: 'resistor_ref', label: '电阻位号' },
       { key: 'qc_channel', label: '采样通道QC' },
-      { key: 'ni_channel', label: '采样通道NI' },
       { key: 'dcdc_l1', label: '输入电源-1级_DCDC' },
       { key: 'ldo_l2', label: '输入电源-2级_LDO' },
       { key: 'remark', label: '备注' },
@@ -7592,12 +7591,8 @@ function bindEvents() {
     function getSamplingChannelOnlineCols() {
       if (customColumns === null) loadCustomColumns();
       const cols = (customColumns && customColumns.length > 0) ? customColumns.slice() : DEFAULT_COLUMNS.slice();
-      // 恢复「采样通道NI」列（参考模板 1_电源配置表 第 12 列）：历史保存的列配置里若缺失则补在 QC 后面
-      if (!cols.some((col) => col && col.key === 'ni_channel')) {
-        const qcIndex = cols.findIndex((col) => col && col.key === 'qc_channel');
-        if (qcIndex >= 0) cols.splice(qcIndex + 1, 0, { key: 'ni_channel', label: '采样通道NI' });
-      }
-      return cols;
+      // 参考模板 1_电源配置表 已删除「采样通道NI」列：在线表格与导入匹配都不再保留该列
+      return cols.filter((col) => !(col && col.key === 'ni_channel'));
     }
 
     // ---------- Rules rendering ----------
@@ -8166,7 +8161,6 @@ function bindEvents() {
       { key: 'net_plus', test: (h) => /net\+/.test(h) },
       { key: 'net_minus', test: (h) => /net-/.test(h) || /net−/.test(h) },
       { key: 'qc_channel', test: (h) => /采样通道qc/.test(h) || /qc通道/.test(h) || /^qc/.test(h) },
-      { key: 'ni_channel', test: (h) => /采样通道ni/.test(h) || /ni通道/.test(h) || /^ni/.test(h) },
       { key: 'resistor_ref', test: (h) => /电阻位号|电阻编号|电阻标号|^位号|resistor(ref|no|id)/.test(h) },
       { key: 'resistor', test: (h) => /采样电阻|电阻选型|^电阻|阻值|resistor/.test(h) },
       { key: 'dcdc_l1', test: (h) => /dcdc/.test(h) },
@@ -8566,9 +8560,9 @@ function bindEvents() {
     // 模板结构版本标记：对齐 DoraG 参考模板（3_功耗采集数据表 24 列，含采样通道 NI）
     const TEMPLATE_LAYOUT_VERSION = 'v3-24col';
 
-    // 1_电源配置表 A-P（16 列）
-    const POWER_CONFIG_HEADERS = ['模块', '子模块', 'tiny模块', 'power domain', '优先级', 'NET', '采样通道 NET+', '采样通道 NET-', '采样电阻', '电阻位号', '采样通道QC', '采样通道NI', '输入电源-1级_DCDC', '输入电源-2级_LDO', '备注', '原理图CHECK'];
-    const POWER_CONFIG_FIELDS = ['module', 'sub_module', 'tiny_module', 'power_domain', 'priority', 'net', 'net_plus', 'net_minus', 'resistor', 'resistor_ref', 'qc_channel', 'ni_channel', 'dcdc_l1', 'ldo_l2', 'remark', 'schematic_check'];
+    // 1_电源配置表 A-O（15 列，不含采样通道NI）
+    const POWER_CONFIG_HEADERS = ['模块', '子模块', 'tiny模块', 'power domain', '优先级', 'NET', '采样通道 NET+', '采样通道 NET-', '采样电阻', '电阻位号', '采样通道QC', '输入电源-1级_DCDC', '输入电源-2级_LDO', '备注', '原理图CHECK'];
+    const POWER_CONFIG_FIELDS = ['module', 'sub_module', 'tiny_module', 'power_domain', 'priority', 'net', 'net_plus', 'net_minus', 'resistor', 'resistor_ref', 'qc_channel', 'dcdc_l1', 'ldo_l2', 'remark', 'schematic_check'];
 
     // 3_功耗采集数据表 A-X（24 列，含采样通道 NI）
     const ACQ_HEADERS = ['模块', '子模块', 'tiny模块', 'power domain', '优先级', '采样通道', '采样通道 NET+', '采样通道 NET-', '采样电阻\n_mΩ', '电阻编号', '采样通道\nQC', '采样通道\nNI', '采样通道编号\n（QEPM）', '模块', '', '', '输入电源-1级_DCDC', '', '输入电源-2级_LDO', '', 'Total \nEfficiency', 'Power @VBATT\nmW', 'Include \nin Sum?', 'Power in Sum\n(mW)'];
@@ -9031,15 +9025,15 @@ function bindEvents() {
           { s: { r: 2, c: 0 }, e: { r: 2, c: 3 } }, { s: { r: 3, c: 0 }, e: { r: 3, c: 3 } }, { s: { r: 4, c: 0 }, e: { r: 4, c: 3 } }],
       });
 
-      // ---------- 1_电源配置表（纯数据，无公式；A-P 16 列，含 NI） ----------
+      // ---------- 1_电源配置表（纯数据，无公式；A-O 15 列，不含 NI） ----------
       const configAoa = [[POWER_CONFIG_NOTES], POWER_CONFIG_HEADERS];
       channels.forEach((row) => {
         configAoa.push(POWER_CONFIG_FIELDS.map((key) => scSheetValue(row, key)));
       });
       workbook.SheetNames.push('1_电源配置表');
       workbook.Sheets['1_电源配置表'] = scSheetFromAoa(configAoa, {
-        cols: [{ wch: 14 }, { wch: 14 }, { wch: 16 }, { wch: 22 }, { wch: 10 }, { wch: 24 }, { wch: 26 }, { wch: 26 }, { wch: 10 }, { wch: 12 }, { wch: 14 }, { wch: 14 }, { wch: 18 }, { wch: 18 }, { wch: 30 }, { wch: 18 }],
-        merges: [{ s: { r: 0, c: 0 }, e: { r: 0, c: 15 } }],
+        cols: [{ wch: 14 }, { wch: 14 }, { wch: 16 }, { wch: 22 }, { wch: 10 }, { wch: 24 }, { wch: 26 }, { wch: 26 }, { wch: 10 }, { wch: 12 }, { wch: 14 }, { wch: 18 }, { wch: 18 }, { wch: 30 }, { wch: 18 }],
+        merges: [{ s: { r: 0, c: 0 }, e: { r: 0, c: 14 } }],
       });
 
       // ---------- 2_电源信息表（SMPS / LDO 效率，供 3 表 VLOOKUP） ----------
@@ -9152,7 +9146,7 @@ function bindEvents() {
           scSheetValue(row, 'resistor'),
           scSheetValue(row, 'resistor_ref'),
           scSheetValue(row, 'qc_channel'),
-          scSheetValue(row, 'ni_channel'),             // L: 采样通道NI
+          '',                                         // L: 采样通道NI（1 表已删该列，3 表保留列位）
           '',                                         // M: 采样通道编号（QEPM）— 公式生成
           '', '', '',                                 // N/P/Q: Vavg / Iavg / Pavg — 公式取实测值
           scText(row, 'dcdc_l1') || '-',              // Q: 输入电源-1级_DCDC
@@ -9451,14 +9445,14 @@ function bindEvents() {
       const coverSheet = workbook.Sheets['0-封面'];
       styleRange(coverSheet, 7, 1, 9, 1, scStyle({ fill: SC_COLOR.headerBlue, bold: true, h: 'left' }));
 
-      // --- 1_电源配置表：A-P 16 列，表头浅蓝，A/B/C 青绿，D 浅黄，K/L 采样通道按分组交替 ---
+      // --- 1_电源配置表：A-O 15 列，表头浅蓝，A/B/C 青绿，D 浅黄，K 采样通道按分组交替 ---
       const configSheet = workbook.Sheets['1_电源配置表'];
       const configLastRow = 2 + channels.length;
       configSheet['!cols'] = [{ wch: 14 }, { wch: 14 }, { wch: 16 }, { wch: 22 }, { wch: 10 },
         { wch: 22 }, { wch: 24 }, { wch: 24 }, { wch: 10 }, { wch: 12 },
-        { wch: 16 }, { wch: 16 }, { wch: 20 }, { wch: 20 }, { wch: 30 }, { wch: 18 }];
-      styleRange(configSheet, 1, 1, 1, 16, scStyle({ fill: SC_COLOR.headerBlue, bold: true, h: 'left', wrap: true }));
-      styleRange(configSheet, 2, 1, 2, 16, scStyle({ fill: SC_COLOR.headerBlue, bold: true, wrap: true }));
+        { wch: 16 }, { wch: 18 }, { wch: 18 }, { wch: 30 }, { wch: 18 }];
+      styleRange(configSheet, 1, 1, 1, 15, scStyle({ fill: SC_COLOR.headerBlue, bold: true, h: 'left', wrap: true }));
+      styleRange(configSheet, 2, 1, 2, 15, scStyle({ fill: SC_COLOR.headerBlue, bold: true, wrap: true }));
       channels.forEach((row, index) => {
         const r = 3 + index;
         styleRange(configSheet, r, 1, r, 3, scStyle({ fill: SC_COLOR.teal, wrap: true }));
@@ -9469,11 +9463,7 @@ function bindEvents() {
           fill: groupParity.get(r) ? SC_COLOR.channelAlt : SC_COLOR.channelA,
           color: SC_COLOR.fontDark,
         }));
-        styleCell(configSheet, r, 12, scStyle({
-          fill: groupParity.get(r) ? SC_COLOR.channelAlt : SC_COLOR.channelB,
-          color: SC_COLOR.fontDark,
-        }));
-        styleRange(configSheet, r, 13, r, 16, scStyle({ fill: SC_COLOR.white }));
+        styleRange(configSheet, r, 12, r, 15, scStyle({ fill: SC_COLOR.white }));
         setRowHeight(configSheet, r, 22);
       });
       setRowHeight(configSheet, 1, 42);
