@@ -904,6 +904,10 @@ function clearTransientCaches() {
       // 侧栏导航（v89）：上次停留的功能页 + 功耗拆解分析分组的折叠偏好，刷新后要还原
       'power_analysis_last_feature_page_v1',
       'power_analysis_sidebar_group_collapsed_v1',
+      // 侧栏器件分类树（v20261230f）：器件库分组折叠 + 一级分类折叠 + 上次查看的二级分类
+      'power_analysis_db_group_collapsed_v1',
+      'device_power_db_collapsed_v1',
+      'power_analysis_last_dpdb_category_v1',
     ]);
     const keepValues = {};
     keepKeys.forEach((key) => {
@@ -3380,11 +3384,50 @@ const FEATURE_BREAKDOWN_PAGES = ['projectTemplatePage', 'comparisonAnalysisPage'
 const FEATURE_DEFAULT_PAGE = 'devicePowerDbPage';
 const FEATURE_LAST_PAGE_KEY = 'power_analysis_last_feature_page_v1';
 const FEATURE_SIDEBAR_GROUP_KEY = 'power_analysis_sidebar_group_collapsed_v1';
+const FEATURE_SIDEBAR_DPDB_KEY = 'power_analysis_db_group_collapsed_v1';
+const FEATURE_LAST_DPDB_KEY = 'power_analysis_last_dpdb_category_v1';
 let featureCurrentPageId = null;
 
-function getFeaturePageFromHash() {
-  const raw = String(window.location.hash || '').replace(/^#\/?/, '');
-  return FEATURE_ROUTE_PAGES[raw] || null;
+function buildFeatureHash(pageId, dpdbChildId) {
+  if (pageId === 'devicePowerDbPage' && dpdbChildId) {
+    return '#/' + FEATURE_PAGE_ROUTES[pageId] + '/' + encodeURIComponent(dpdbChildId);
+  }
+  return '#/' + FEATURE_PAGE_ROUTES[pageId];
+}
+
+// 解析当前 hash：支持 #/device-db/<二级分类 id> 直达器件分类数据页。
+function parseFeatureRoute(rawHash) {
+  const raw = String(rawHash === undefined ? (window.location.hash || '') : rawHash).replace(/^#\/?/, '');
+  if (!raw) return null;
+  const slashIndex = raw.indexOf('/');
+  const base = slashIndex === -1 ? raw : raw.slice(0, slashIndex);
+  const rest = slashIndex === -1 ? '' : raw.slice(slashIndex + 1);
+  const pageId = FEATURE_ROUTE_PAGES[base];
+  if (!pageId) return null;
+  let dpdbChildId = null;
+  if (pageId === 'devicePowerDbPage' && rest) {
+    const first = rest.split('/').filter(Boolean)[0] || '';
+    try { dpdbChildId = decodeURIComponent(first); } catch (error) { dpdbChildId = first; }
+    if (!dpdbChildId) dpdbChildId = null;
+  }
+  return { pageId, dpdbChildId };
+}
+
+function getDpdbBridge() {
+  return (window.__powerDpdb && typeof window.__powerDpdb === 'object') ? window.__powerDpdb : null;
+}
+
+function readLastDpdbCategory() {
+  try {
+    return localStorage.getItem(FEATURE_LAST_DPDB_KEY) || null;
+  } catch (error) {
+    return null;
+  }
+}
+
+function isKnownDpdbCategory(id) {
+  const bridge = getDpdbBridge();
+  return Boolean(id && bridge && typeof bridge.hasCategory === 'function' && bridge.hasCategory(id));
 }
 
 function readLastFeaturePage() {
@@ -3427,6 +3470,25 @@ function setSidebarGroupCollapsed(collapsed, persist) {
   }
 }
 
+function setSidebarDpdbGroupCollapsed(collapsed, persist) {
+  const group = document.getElementById('sidebarDpdbGroup');
+  const toggle = document.getElementById('sidebarDpdbToggle');
+  if (!group || !toggle) return;
+  group.classList.toggle('collapsed', collapsed);
+  toggle.setAttribute('aria-expanded', String(!collapsed));
+  if (persist) {
+    try { localStorage.setItem(FEATURE_SIDEBAR_DPDB_KEY, collapsed ? '1' : '0'); } catch (error) { /* 忽略本地存储不可用 */ }
+  }
+}
+
+function isSidebarDpdbGroupCollapsed() {
+  try {
+    return localStorage.getItem(FEATURE_SIDEBAR_DPDB_KEY) === '1';
+  } catch (error) {
+    return false;
+  }
+}
+
 function updateSidebarActiveState(pageId) {
   const sidebar = document.getElementById('appSidebar');
   if (!sidebar) return;
@@ -3441,6 +3503,13 @@ function updateSidebarActiveState(pageId) {
   if (group) group.classList.toggle('has-active', inGroup);
   // 选中拆解分析的子页面时自动展开分组（并记住展开）
   if (inGroup) setSidebarGroupCollapsed(false, true);
+
+  // 器件功耗数据库分组（子分类由树内部标选中态）；页面激活时给分组标题高亮
+  const onDbPage = pageId === 'devicePowerDbPage';
+  const dbToggle = document.getElementById('sidebarDpdbToggle');
+  const dbGroup = document.getElementById('sidebarDpdbGroup');
+  if (dbToggle) dbToggle.classList.toggle('is-active', onDbPage);
+  if (dbGroup) dbGroup.classList.toggle('has-active', onDbPage);
 }
 
 function setGuideDrawerOpen(open) {
@@ -3461,20 +3530,70 @@ function setGuideDrawerOpen(open) {
   }
 }
 
-function activateFeaturePage(targetId) {
+function activateFeaturePage(targetId, options) {
   const target = document.getElementById(targetId);
   if (!target || !target.classList.contains('feature-page')) return false;
   document.querySelectorAll('.feature-page').forEach((page) => page.classList.add('hidden'));
   target.classList.remove('hidden');
   document.body.classList.remove('feature-page-mode');
   featureCurrentPageId = targetId;
+
+  // 器件功耗数据库：二级分类由 hash（#/device-db/<分类 id>）决定显示哪一份数据
+  let resolvedDpdbChildId = null;
+  const bridge = getDpdbBridge();
+  if (bridge) {
+    if (targetId === 'devicePowerDbPage') {
+      const requestedChildId = options && options.dpdbChildId ? String(options.dpdbChildId) : null;
+      if (requestedChildId && typeof bridge.setActiveCategory === 'function' && bridge.setActiveCategory(requestedChildId, { expandAncestor: Boolean(options && options.expandDpdbAncestors) })) {
+        resolvedDpdbChildId = requestedChildId;
+        // 直达某个二级分类时，若器件库分组没有被手动折叠，确保它是展开的
+        if (!isSidebarDpdbGroupCollapsed()) setSidebarDpdbGroupCollapsed(false, false);
+      } else {
+        if (typeof bridge.clearActiveCategory === 'function') bridge.clearActiveCategory();
+        if (requestedChildId) {
+          // 分类不存在（可能已被删除）：清掉无效的二级分类 hash，停留在器件库首页
+          try { window.history.replaceState(null, '', '#/' + FEATURE_PAGE_ROUTES.devicePowerDbPage); } catch (error) { /* 忽略 */ }
+        }
+      }
+    } else if (typeof bridge.deactivateCategory === 'function') {
+      // 离开器件库页时取消侧栏里二级分类的选中高亮，但保留上次查看分类的记忆
+      bridge.deactivateCategory();
+    }
+  }
+
   updateSidebarActiveState(targetId);
   closeSidebarOverlay();
   if (targetId === 'projectTemplatePage') switchTemplateView('list');
   try { localStorage.setItem(FEATURE_LAST_PAGE_KEY, targetId); } catch (error) { /* 忽略本地存储不可用 */ }
   window.scrollTo(0, 0);
-  document.dispatchEvent(new CustomEvent('featurepagechange', { detail: { pageId: targetId } }));
+  document.dispatchEvent(new CustomEvent('featurepagechange', { detail: { pageId: targetId, dpdbChildId: resolvedDpdbChildId } }));
   return true;
+}
+
+function navigateToDeviceDbCategory(childId) {
+  if (!childId) return;
+  const targetHash = buildFeatureHash('devicePowerDbPage', childId);
+  closeSidebarOverlay();
+  if (window.location.hash === targetHash) {
+    if (featureCurrentPageId !== 'devicePowerDbPage') activateFeaturePage('devicePowerDbPage', { dpdbChildId: childId });
+    else {
+      const bridge = getDpdbBridge();
+      if (bridge && typeof bridge.setActiveCategory === 'function' && bridge.setActiveCategory(childId, { expandAncestor: true })) {
+        document.dispatchEvent(new CustomEvent('featurepagechange', { detail: { pageId: 'devicePowerDbPage', dpdbChildId: childId } }));
+      }
+    }
+    return;
+  }
+  window.location.hash = targetHash;
+}
+
+function getCurrentFeatureHash() {
+  let childId = null;
+  if (featureCurrentPageId === 'devicePowerDbPage') {
+    const bridge = getDpdbBridge();
+    if (bridge && typeof bridge.getActiveCategory === 'function') childId = bridge.getActiveCategory();
+  }
+  return buildFeatureHash(featureCurrentPageId || FEATURE_DEFAULT_PAGE, childId);
 }
 
 function navigateToFeaturePage(targetId) {
@@ -3504,6 +3623,15 @@ function initFeatureRouter() {
     groupToggle.addEventListener('click', () => {
       const group = document.getElementById('sidebarBreakdownGroup');
       setSidebarGroupCollapsed(!(group && group.classList.contains('collapsed')), true);
+    });
+  }
+
+  setSidebarDpdbGroupCollapsed(isSidebarDpdbGroupCollapsed(), false);
+  const dpdbGroupToggle = document.getElementById('sidebarDpdbToggle');
+  if (dpdbGroupToggle) {
+    dpdbGroupToggle.addEventListener('click', () => {
+      const group = document.getElementById('sidebarDpdbGroup');
+      setSidebarDpdbGroupCollapsed(!(group && group.classList.contains('collapsed')), true);
     });
   }
 
@@ -3542,22 +3670,27 @@ function initFeatureRouter() {
   updateSidebarAvatar();
   window.addEventListener('power-auth-change', updateSidebarAvatar);
 
-  // 初始页面：hash 优先 → 上次停留页面 → 器件功耗数据库
-  const initialPageId = getFeaturePageFromHash() || readLastFeaturePage() || FEATURE_DEFAULT_PAGE;
-  const initialHash = '#/' + FEATURE_PAGE_ROUTES[initialPageId];
-  if (window.location.hash !== initialHash) {
-    try { window.history.replaceState(null, '', initialHash); } catch (error) { window.location.hash = initialHash; }
+  // 初始路由：hash 优先（含 #/device-db/<二级分类 id> 直达）→ 上次停留页面（含上次分类）→ 器件功耗数据库
+  let initialRoute = parseFeatureRoute();
+  if (!initialRoute) {
+    const savedPage = readLastFeaturePage() || FEATURE_DEFAULT_PAGE;
+    const lastDpdb = savedPage === 'devicePowerDbPage' ? readLastDpdbCategory() : null;
+    const savedDpdbChild = isKnownDpdbCategory(lastDpdb) ? lastDpdb : null;
+    initialRoute = { pageId: savedPage, dpdbChildId: savedDpdbChild };
+    const fallbackHash = buildFeatureHash(savedPage, savedDpdbChild);
+    if (window.location.hash !== fallbackHash) {
+      try { window.history.replaceState(null, '', fallbackHash); } catch (error) { window.location.hash = fallbackHash; }
+    }
   }
-  activateFeaturePage(initialPageId);
+  activateFeaturePage(initialRoute.pageId, { dpdbChildId: initialRoute.dpdbChildId });
 
   window.addEventListener('hashchange', () => {
-    const pageId = getFeaturePageFromHash();
-    if (!pageId) {
-      const fallbackId = featureCurrentPageId || FEATURE_DEFAULT_PAGE;
-      try { window.history.replaceState(null, '', '#/' + FEATURE_PAGE_ROUTES[fallbackId]); } catch (error) { /* 忽略 */ }
+    const route = parseFeatureRoute();
+    if (!route) {
+      try { window.history.replaceState(null, '', getCurrentFeatureHash()); } catch (error) { /* 忽略 */ }
       return;
     }
-    if (pageId !== featureCurrentPageId) activateFeaturePage(pageId);
+    activateFeaturePage(route.pageId, { dpdbChildId: route.dpdbChildId, expandDpdbAncestors: true });
   });
 }
 
@@ -11149,7 +11282,9 @@ function bindEvents() {
   if (els.dpdbMenu) {
     const DPDB_MENU_KEY = 'device_power_db_menu_v1';
     const DPDB_DATA_KEY = 'device_power_db_data_v1';
+    const DPDB_COLLAPSED_KEY = 'device_power_db_collapsed_v1';
     const DPDB_PREVIEW_MAX_ROWS = 500;
+    const DPDB_DOT_CLASSES = ['dot-blue', 'dot-emerald', 'dot-amber'];
 
     const DPDB_DEFAULT_MENU = [
       { id: 'platform', name: 'Platform', children: [
@@ -11227,6 +11362,43 @@ function bindEvents() {
       }
     }
 
+    // 一级分类的折叠状态持久化（侧栏树刷新后保持原来的展开 / 收起）
+    function dpdbLoadCollapsed() {
+      try {
+        const raw = localStorage.getItem(DPDB_COLLAPSED_KEY);
+        if (raw !== null) {
+          const obj = JSON.parse(raw);
+          dpdbCollapsed = (obj && typeof obj === 'object') ? obj : {};
+          return;
+        }
+      } catch (err) { /* 读取失败时按首次默认处理 */ }
+      // 首次进入新版侧栏树：一级分类默认收起，保持侧栏紧凑；用户展开 / 收起后按本地记录还原
+      dpdbCollapsed = {};
+      dpdbMenu.forEach((group) => { dpdbCollapsed[group.id] = true; });
+    }
+
+    function dpdbSaveCollapsed() {
+      try { localStorage.setItem(DPDB_COLLAPSED_KEY, JSON.stringify(dpdbCollapsed)); } catch (err) { /* ignore */ }
+    }
+
+    function dpdbRememberLastCategory(id) {
+      try {
+        if (id) localStorage.setItem(FEATURE_LAST_DPDB_KEY, id);
+        else localStorage.removeItem(FEATURE_LAST_DPDB_KEY);
+      } catch (err) { /* ignore */ }
+    }
+
+    // 删除当前选中的分类后：清掉失效的分类路由，停在器件库首页
+    function dpdbResetAfterActiveRemoved() {
+      dpdbActiveId = null;
+      dpdbRememberLastCategory(null);
+      if (window.location.hash.indexOf('#/device-db/') === 0) {
+        navigateToFeaturePage('devicePowerDbPage');
+      } else if (featureCurrentPageId === 'devicePowerDbPage') {
+        updateSidebarActiveState('devicePowerDbPage');
+      }
+    }
+
     function dpdbFindNode(id) {
       for (const group of dpdbMenu) {
         if (group.id === id) return { level: 1, group };
@@ -11250,54 +11422,62 @@ function bindEvents() {
       container.innerHTML = '';
       if (!dpdbMenu.length) {
         const empty = document.createElement('p');
-        empty.className = 'dpdb-hint';
+        empty.className = 'dpdb-empty-menu';
         empty.textContent = '暂无分类，请管理员新建一级分类。';
         container.appendChild(empty);
         return;
       }
 
-      dpdbMenu.forEach((group) => {
-        const groupEl = document.createElement('div');
-        groupEl.className = 'dpdb-group';
-        groupEl.dataset.groupId = group.id;
+      dpdbMenu.forEach((group, groupIndex) => {
+        const children = group.children || [];
         const isCollapsed = Boolean(dpdbCollapsed[group.id]);
+        const activeInGroup = Boolean(dpdbActiveId) && children.some((c) => c.id === dpdbActiveId);
+        const dotClass = DPDB_DOT_CLASSES[groupIndex % DPDB_DOT_CLASSES.length];
+
+        const groupEl = document.createElement('div');
+        groupEl.className = 'dpdb-group' + (isCollapsed ? ' is-collapsed' : '') + (activeInGroup ? ' has-active' : '');
+        groupEl.dataset.groupId = group.id;
 
         const head = document.createElement('div');
         head.className = 'dpdb-group-head';
         head.innerHTML = ''
-          + '<button type="button" class="dpdb-group-toggle" data-action="dpdb-toggle-group" data-id="' + escapeHtml(group.id) + '">'
+          + '<button type="button" class="dpdb-group-toggle" data-action="dpdb-toggle-group" data-id="' + escapeHtml(group.id) + '" aria-expanded="' + (isCollapsed ? 'false' : 'true') + '">'
           + '<span class="material-symbols-outlined dpdb-caret' + (isCollapsed ? ' is-collapsed' : '') + '">expand_more</span>'
           + '<span class="dpdb-group-name">' + escapeHtml(group.name) + '</span>'
-          + '<span class="dpdb-group-count">' + (group.children || []).length + '</span>'
+          + '<span class="dpdb-group-count">' + children.length + '</span>'
           + '</button>'
           + '<span class="dpdb-group-tools">'
-          + '<button type="button" class="dpdb-icon-btn" data-action="dpdb-add-child" data-id="' + escapeHtml(group.id) + '" title="新建二级分类"><span class="material-symbols-outlined">add</span></button>'
-          + '<button type="button" class="dpdb-icon-btn" data-action="dpdb-rename-group" data-id="' + escapeHtml(group.id) + '" title="重命名一级分类"><span class="material-symbols-outlined">edit</span></button>'
-          + '<button type="button" class="dpdb-icon-btn dpdb-icon-danger" data-action="dpdb-delete-group" data-id="' + escapeHtml(group.id) + '" title="删除一级分类"><span class="material-symbols-outlined">delete</span></button>'
+          + '<button type="button" class="dpdb-icon-btn" data-action="dpdb-add-child" data-id="' + escapeHtml(group.id) + '" title="新建二级分类" aria-label="新建二级分类"><span class="material-symbols-outlined">add</span></button>'
+          + '<button type="button" class="dpdb-icon-btn" data-action="dpdb-rename-group" data-id="' + escapeHtml(group.id) + '" title="重命名一级分类" aria-label="重命名一级分类"><span class="material-symbols-outlined">edit</span></button>'
+          + '<button type="button" class="dpdb-icon-btn dpdb-icon-danger" data-action="dpdb-delete-group" data-id="' + escapeHtml(group.id) + '" title="删除一级分类" aria-label="删除一级分类"><span class="material-symbols-outlined">delete</span></button>'
           + '</span>';
         groupEl.appendChild(head);
 
         const childWrap = document.createElement('div');
         childWrap.className = 'dpdb-children' + (isCollapsed ? ' hidden' : '');
-        if (!(group.children || []).length) {
+        if (!children.length) {
           const none = document.createElement('p');
           none.className = 'dpdb-child-empty';
           none.textContent = '暂无二级分类';
           childWrap.appendChild(none);
         }
-        (group.children || []).forEach((child) => {
-          const item = document.createElement('div');
-          item.className = 'dpdb-child' + (dpdbActiveId === child.id ? ' is-active' : '');
-          item.dataset.childId = child.id;
+        children.forEach((child) => {
           const hasData = Boolean(dpdbData[child.id] && (dpdbData[child.id].rows || []).length);
+          const isActive = dpdbActiveId === child.id;
+          const item = document.createElement('div');
+          item.className = 'dpdb-child' + (hasData ? ' has-data' : '');
+          item.dataset.childId = child.id;
           item.innerHTML = ''
-            + '<button type="button" class="dpdb-child-btn" data-action="dpdb-select-child" data-id="' + escapeHtml(child.id) + '">'
-            + '<span class="material-symbols-outlined dpdb-child-icon">' + (hasData ? 'check_circle' : 'chevron_right') + '</span>'
-            + '<span class="dpdb-child-name">' + escapeHtml(child.name) + '</span>'
+            + '<button type="button" class="dpdb-child-btn app-sidebar-item app-sidebar-sub-item' + (isActive ? ' is-active' : '') + '" data-action="dpdb-select-child" data-id="' + escapeHtml(child.id) + '"'
+            + (isActive ? ' aria-current="true"' : '')
+            + (hasData ? ' title="已上传功耗数据"' : '') + '>'
+            + '<span class="app-sidebar-dot dpdb-child-dot ' + dotClass + '" aria-hidden="true"></span>'
+            + '<span class="dpdb-child-name app-sidebar-txt">' + escapeHtml(child.name) + '</span>'
+            + (hasData ? '<span class="material-symbols-outlined dpdb-child-dataicon" aria-hidden="true">check</span>' : '')
             + '</button>'
             + '<span class="dpdb-group-tools">'
-            + '<button type="button" class="dpdb-icon-btn" data-action="dpdb-rename-child" data-id="' + escapeHtml(child.id) + '" title="重命名二级分类"><span class="material-symbols-outlined">edit</span></button>'
-            + '<button type="button" class="dpdb-icon-btn dpdb-icon-danger" data-action="dpdb-delete-child" data-id="' + escapeHtml(child.id) + '" title="删除二级分类"><span class="material-symbols-outlined">delete</span></button>'
+            + '<button type="button" class="dpdb-icon-btn" data-action="dpdb-rename-child" data-id="' + escapeHtml(child.id) + '" title="重命名二级分类" aria-label="重命名二级分类"><span class="material-symbols-outlined">edit</span></button>'
+            + '<button type="button" class="dpdb-icon-btn dpdb-icon-danger" data-action="dpdb-delete-child" data-id="' + escapeHtml(child.id) + '" title="删除二级分类" aria-label="删除二级分类"><span class="material-symbols-outlined">delete</span></button>'
             + '</span>';
           childWrap.appendChild(item);
         });
@@ -11436,10 +11616,10 @@ function bindEvents() {
     }
 
     function dpdbSelectChild(id) {
-      dpdbActiveId = id;
       const found = dpdbFindNode(id);
-      if (found && found.level === 2) dpdbCollapsed[found.group.id] = false;
-      dpdbRerender();
+      if (!found || found.level !== 2) return;
+      // 统一走 hash 路由：右侧内容由路由激活时写入，支持刷新停留、直达与前进后退
+      navigateToDeviceDbCategory(found.child.id);
     }
 
     function dpdbAddGroup() {
@@ -11464,6 +11644,7 @@ function bindEvents() {
       group.children = group.children || [];
       group.children.push({ id: dpdbMakeId('dev'), name: trimmed });
       dpdbCollapsed[groupId] = false;
+      dpdbSaveCollapsed();
       dpdbSaveMenu();
       dpdbRerender();
     }
@@ -11502,12 +11683,16 @@ function bindEvents() {
       const msg = '确认删除一级分类「' + group.name + '」及其下 ' + childIds.length + ' 个二级分类？'
         + (childIds.length ? '\n其下已上传的数据也会一并删除，且无法恢复。' : '');
       if (!window.confirm(msg)) return;
+      const wasActive = childIds.includes(dpdbActiveId);
       dpdbMenu = dpdbMenu.filter((g) => g.id !== groupId);
       childIds.forEach((id) => { delete dpdbData[id]; });
-      if (childIds.includes(dpdbActiveId)) dpdbActiveId = null;
+      delete dpdbCollapsed[groupId];
+      if (wasActive) dpdbActiveId = null;
+      dpdbSaveCollapsed();
       dpdbSaveMenu();
       dpdbSaveData();
       dpdbRerender();
+      if (wasActive) dpdbResetAfterActiveRemoved();
     }
 
     function dpdbDeleteChild(childId) {
@@ -11520,14 +11705,17 @@ function bindEvents() {
       if (!window.confirm(msg)) return;
       found.group.children = (found.group.children || []).filter((c) => c.id !== childId);
       delete dpdbData[childId];
-      if (dpdbActiveId === childId) dpdbActiveId = null;
+      const wasActive = dpdbActiveId === childId;
+      if (wasActive) dpdbActiveId = null;
       dpdbSaveMenu();
       dpdbSaveData();
       dpdbRerender();
+      if (wasActive) dpdbResetAfterActiveRemoved();
     }
 
     dpdbLoadMenu();
     dpdbLoadData();
+    dpdbLoadCollapsed();
 
     els.dpdbMenu.addEventListener('click', (event) => {
       const btn = event.target.closest('[data-action]');
@@ -11536,6 +11724,7 @@ function bindEvents() {
       const id = btn.dataset.id;
       if (action === 'dpdb-toggle-group') {
         dpdbCollapsed[id] = !dpdbCollapsed[id];
+        dpdbSaveCollapsed();
         dpdbRenderMenu();
       } else if (action === 'dpdb-select-child') {
         dpdbSelectChild(id);
@@ -11580,6 +11769,44 @@ function bindEvents() {
         dpdbRerender();
       });
     }
+
+    // 供 hash 路由读取 / 设置当前二级分类（器件分类树已挪入左侧栏）
+    window.__powerDpdb = {
+      hasCategory(id) {
+        const found = dpdbFindNode(id);
+        return Boolean(found && found.level === 2);
+      },
+      getActiveCategory() {
+        return dpdbActiveId || null;
+      },
+      setActiveCategory(id, options) {
+        const found = dpdbFindNode(id);
+        if (!found || found.level !== 2) return false;
+        dpdbActiveId = found.child.id;
+        // 首次直接打开某个二级分类（还没有手动折叠记录）或通过 hash 路由跳转到该分类时，
+        // 自动展开它所在的一级分类，确保选中项可见；刷新还原时则保留用户手动折叠的状态。
+        let hasSavedCollapse = true;
+        try { hasSavedCollapse = localStorage.getItem(DPDB_COLLAPSED_KEY) !== null; } catch (err) { /* ignore */ }
+        const shouldExpand = (options && options.expandAncestor) || !hasSavedCollapse;
+        if (shouldExpand && dpdbCollapsed[found.group.id]) {
+          dpdbCollapsed[found.group.id] = false;
+          dpdbSaveCollapsed();
+        }
+        dpdbRememberLastCategory(dpdbActiveId);
+        dpdbRerender();
+        return true;
+      },
+      clearActiveCategory() {
+        dpdbActiveId = null;
+        dpdbRememberLastCategory(null);
+        dpdbRerender();
+      },
+      deactivateCategory() {
+        if (dpdbActiveId === null) return;
+        dpdbActiveId = null;
+        dpdbRerender();
+      },
+    };
 
     dpdbRerender();
   }

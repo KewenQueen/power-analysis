@@ -22,7 +22,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700;800&display=swap" rel="stylesheet" />
     <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined" rel="stylesheet" />
     <script src="https://cdn.tailwindcss.com"></script>
-    <link rel="stylesheet" href="./style.css?v=20261230e" />
+    <link rel="stylesheet" href="./style.css?v=20261230f" />
     <link rel="stylesheet" href="./endurance.css?v=20261202k" />
   </head>
   <body>
@@ -179,10 +179,23 @@
 
         <nav class="app-sidebar-nav" aria-label="主导航">
           <div class="app-sidebar-label">功能导航</div>
-          <button type="button" class="app-sidebar-item" data-feature-target="devicePowerDbPage">
-            <span class="app-sidebar-ico ico-violet"><span class="material-symbols-outlined">database</span></span>
-            <span class="app-sidebar-txt">器件功耗数据库</span>
-          </button>
+          <div class="app-sidebar-group app-sidebar-dpdb-group" id="sidebarDpdbGroup">
+            <button type="button" class="app-sidebar-item app-sidebar-group-head" id="sidebarDpdbToggle" aria-expanded="true" aria-controls="sidebarDpdbSub">
+              <span class="app-sidebar-ico ico-violet"><span class="material-symbols-outlined">database</span></span>
+              <span class="app-sidebar-txt">器件功耗数据库</span>
+              <span class="material-symbols-outlined app-sidebar-chev" aria-hidden="true">expand_more</span>
+            </button>
+            <div class="app-sidebar-sub app-sidebar-dpdb-sub" id="sidebarDpdbSub">
+              <div class="dpdb-side-head">
+                <span class="dpdb-side-label">器件分类</span>
+                <button id="dpdbAddCategoryBtn" type="button" class="dpdb-mini-btn" title="新建一级分类">
+                  <span class="material-symbols-outlined">add</span> 一级分类
+                </button>
+              </div>
+              <div id="dpdbMenu" class="dpdb-menu" aria-label="器件分类目录"></div>
+              <p id="dpdbAdminHint" class="dpdb-hint">当前为只读模式。管理员登录后可新建 / 重命名 / 删除分类并上传数据。</p>
+            </div>
+          </div>
 
           <div class="app-sidebar-group" id="sidebarBreakdownGroup">
             <button type="button" class="app-sidebar-item app-sidebar-group-head" id="sidebarGroupToggle" aria-expanded="true" aria-controls="sidebarBreakdownSub">
@@ -1125,56 +1138,40 @@
         </div>
 
         <div class="panel panel-compact rounded-3xl p-4">
-          <div class="dpdb-layout">
-            <aside class="dpdb-sidebar">
-              <div class="dpdb-sidebar-head">
-                <h3>
-                  <span class="material-symbols-outlined">account_tree</span>
-                  器件分类
-                </h3>
-                <button id="dpdbAddCategoryBtn" type="button" class="dpdb-mini-btn" title="新建一级分类">
-                  <span class="material-symbols-outlined">add</span> 一级分类
+          <section class="dpdb-content">
+            <div class="dpdb-content-head">
+              <div class="dpdb-content-title-wrap">
+                <h3 id="dpdbContentTitle">请选择器件分类</h3>
+                <p id="dpdbContentMeta" class="dpdb-content-meta">从左侧栏选择二级分类查看已上传的功耗数据。</p>
+              </div>
+              <div class="dpdb-content-actions">
+                <input id="dpdbFileInput" type="file" accept=".csv,.xlsx,.xls" class="hidden" />
+                <button id="dpdbUploadBtn" type="button" class="template-btn template-btn-primary template-btn-sm dpdb-admin-action">
+                  <span class="material-symbols-outlined text-sm">upload_file</span>
+                  <span id="dpdbUploadBtnLabel">上传数据</span>
+                </button>
+                <button id="dpdbClearDataBtn" type="button" class="template-btn template-btn-secondary template-btn-sm dpdb-admin-action">
+                  <span class="material-symbols-outlined text-sm">delete_sweep</span> 清空数据
                 </button>
               </div>
-              <div id="dpdbMenu" class="dpdb-menu"></div>
-              <p id="dpdbAdminHint" class="dpdb-hint">当前为只读模式。管理员登录后可新建 / 重命名 / 删除分类并上传数据。</p>
-            </aside>
+            </div>
 
-            <section class="dpdb-content">
-              <div class="dpdb-content-head">
-                <div class="dpdb-content-title-wrap">
-                  <h3 id="dpdbContentTitle">请选择器件分类</h3>
-                  <p id="dpdbContentMeta" class="dpdb-content-meta">从左侧选择二级分类查看已上传的功耗数据。</p>
-                </div>
-                <div class="dpdb-content-actions">
-                  <input id="dpdbFileInput" type="file" accept=".csv,.xlsx,.xls" class="hidden" />
-                  <button id="dpdbUploadBtn" type="button" class="template-btn template-btn-primary template-btn-sm dpdb-admin-action">
-                    <span class="material-symbols-outlined text-sm">upload_file</span>
-                    <span id="dpdbUploadBtnLabel">上传数据</span>
-                  </button>
-                  <button id="dpdbClearDataBtn" type="button" class="template-btn template-btn-secondary template-btn-sm dpdb-admin-action">
-                    <span class="material-symbols-outlined text-sm">delete_sweep</span> 清空数据
-                  </button>
-                </div>
-              </div>
+            <div id="dpdbEmptyState" class="dpdb-empty">
+              <span class="material-symbols-outlined">table_view</span>
+              <p>暂无数据</p>
+              <small>请从左侧栏选择二级分类；管理员可上传 .xlsx / .csv 文件后在此预览。</small>
+            </div>
 
-              <div id="dpdbEmptyState" class="dpdb-empty">
-                <span class="material-symbols-outlined">table_view</span>
-                <p>暂无数据</p>
-                <small>请从左侧选择二级分类；管理员可上传 .xlsx / .csv 文件后在此预览。</small>
+            <div id="dpdbPreviewWrap" class="dpdb-preview-wrap hidden">
+              <div class="dpdb-preview-scroll tight-scroll">
+                <table id="dpdbPreviewTable" class="dpdb-preview-table">
+                  <thead id="dpdbPreviewHead"></thead>
+                  <tbody id="dpdbPreviewBody"></tbody>
+                </table>
               </div>
-
-              <div id="dpdbPreviewWrap" class="dpdb-preview-wrap hidden">
-                <div class="dpdb-preview-scroll tight-scroll">
-                  <table id="dpdbPreviewTable" class="dpdb-preview-table">
-                    <thead id="dpdbPreviewHead"></thead>
-                    <tbody id="dpdbPreviewBody"></tbody>
-                  </table>
-                </div>
-                <p id="dpdbPreviewFoot" class="dpdb-preview-foot"></p>
-              </div>
-            </section>
-          </div>
+              <p id="dpdbPreviewFoot" class="dpdb-preview-foot"></p>
+            </div>
+          </section>
         </div>
       </section>
 
@@ -1309,9 +1306,9 @@
     <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.1/dist/chartjs-plugin-zoom.min.js"></script>
     <script src="./config.js?v=2026100124"></script>
     <script src="./supabase-auth.js?v=2026100124"></script>
-    <script src="./app.js?v=20261230e"></script>
+    <script src="./app.js?v=20261230f"></script>
     <script src="./formula.js?v=20261202k"></script>
-    <script src="./endurance.js?v=20261230e"></script>
+    <script src="./endurance.js?v=20261230f"></script>
     <script>
       if ('serviceWorker' in navigator) {
         window.addEventListener('load', () => {
