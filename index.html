@@ -266,7 +266,7 @@
                   <span class="material-symbols-outlined text-sm mr-1">download</span>
                   下载 CSV 示例
                 </a>
-                <a href="./template.xlsx" download class="action-link action-link-secondary action-link-sm text-xs">
+                <a href="#" id="builtinTemplateDownloadLink" class="action-link action-link-secondary action-link-sm text-xs">
                   <span class="material-symbols-outlined text-sm mr-1">description</span>
                   下载模板示例
                 </a>
@@ -942,6 +942,9 @@
         <!-- 数据组选择面板：自选预览 / 自选加入对比（2 组及以上时展示） -->
         <div id="datasetSelectPanel" class="mt-3 hidden"></div>
 
+        <!-- 通道匹配校验提示：CSV 通道与模板通道的匹配结果 -->
+        <div id="processedMatchBanner" class="mt-3 hidden"></div>
+
         <div id="processedSingleWrap" class="mt-3 overflow-hidden rounded-xl border border-slate-200 bg-white preview-table-frame">
           <div class="preview-table-wrap overflow-auto max-h-[36rem] tight-scroll">
             <table class="min-w-max text-xs processed-table preview-table compact-table numeric-uniform resizable-table">
@@ -1334,7 +1337,7 @@
     <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.1/dist/chartjs-plugin-zoom.min.js"></script>
     <script src="./config.js?v=2026100124"></script>
     <script src="./supabase-auth.js?v=2026100124"></script>
-    <script src="./app.js?v=20261202k"></script>
+    <script src="./app.js?v=20261230b"></script>
     <script src="./formula.js?v=20261202k"></script>
     <script src="./endurance.js?v=20261202k"></script>
     <script>

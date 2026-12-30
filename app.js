@@ -689,6 +689,26 @@ function base64ToArrayBuffer(value) {
   return bytes.buffer;
 }
 
+const BUILTIN_TEMPLATE_B64_URL = './template.xlsx.b64';
+let builtinTemplateBufferPromise = null;
+
+async function loadBuiltinTemplateBuffer() {
+  if (!builtinTemplateBufferPromise) {
+    builtinTemplateBufferPromise = (async () => {
+      const response = await fetch(BUILTIN_TEMPLATE_B64_URL, { cache: 'no-cache' });
+      if (!response.ok) throw new Error('内置模板加载失败');
+      const base64 = (await response.text()).replace(/\s+/g, '');
+      if (!base64) throw new Error('内置模板内容为空');
+      return base64ToArrayBuffer(base64);
+    })();
+    builtinTemplateBufferPromise = builtinTemplateBufferPromise.catch((error) => {
+      builtinTemplateBufferPromise = null;
+      throw error;
+    });
+  }
+  return (await builtinTemplateBufferPromise).slice(0);
+}
+
 function normalizeTemplateRow(rec) {
   const payload = rec.data || {};
   return {
@@ -743,9 +763,7 @@ const templateApi = {
     }
     if (isGuestMode()) {
       if (id !== GUEST_TEMPLATE_ID) throw new Error('游客无法查看团队模板');
-      const response = await fetch('./template.xlsx', { cache: 'force-cache' });
-      if (!response.ok) throw new Error('内置模板加载失败');
-      return { buffer: await response.arrayBuffer(), version: 1, updatedAt: null, contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
+      return { buffer: await loadBuiltinTemplateBuffer(), version: 1, updatedAt: null, contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
     }
     const record = await this.get(id);
     const base64 = record.data && record.data.base64;
@@ -889,10 +907,26 @@ function clearTransientCaches() {
       const value = localStorage.getItem(key);
       if (value !== null) keepValues[key] = value;
     });
+    // Supabase 登录态默认存在 localStorage 的 sb-<ref>-auth-token（分片时为
+    // .0/.1…，PKCE 还会写 sb-<ref>-auth-token-code-verifier）。这些不是临时缓存，
+    // 清掉会让已登录用户刷新后变成未登录，必须一并保留。
+    const isAuthStorageKey = (key) => !!key && (
+      /^sb-.*-auth-token(\.\d+)?$/i.test(key)
+      || /^sb-.*-auth-token-code-verifier$/i.test(key)
+      || key === 'supabase.auth.token'
+    );
     const removeKeys = [];
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
-      if (key && !keepKeys.has(key)) removeKeys.push(key);
+      if (!key) continue;
+      if (keepKeys.has(key)) continue;
+      if (isAuthStorageKey(key)) {
+        keepKeys.add(key);
+        const value = localStorage.getItem(key);
+        if (value !== null) keepValues[key] = value;
+        continue;
+      }
+      removeKeys.push(key);
     }
     removeKeys.forEach((key) => localStorage.removeItem(key));
     Object.keys(keepValues).forEach((key) => localStorage.setItem(key, keepValues[key]));
@@ -1124,6 +1158,7 @@ const els = {
   projectSelect: document.getElementById('projectSelect'),
   projectSelectHint: document.getElementById('projectSelectHint'),
   downloadTemplateBtn: document.getElementById('downloadTemplateBtn'),
+  builtinTemplateDownloadLink: document.getElementById('builtinTemplateDownloadLink'),
   mainStatus: document.getElementById('mainStatus'),
   activeTemplateChip: document.getElementById('activeTemplateChip'),
   activeProject: document.getElementById('activeProject'),
@@ -1141,6 +1176,7 @@ const els = {
   processedSingleWrap: document.getElementById('processedSingleWrap'),
   processedSplitContainer: document.getElementById('processedSplitContainer'),
   datasetSelectPanel: document.getElementById('datasetSelectPanel'),
+  processedMatchBanner: document.getElementById('processedMatchBanner'),
   processedSection: document.getElementById('processedSection'),
   csvPreviewSection: document.getElementById('csvPreviewSection'),
   previewStatus: document.getElementById('previewStatus'),
@@ -2825,6 +2861,45 @@ function appendProcessedSectionRows(targetEl, rows, startRow, endRow, colIndices
   }
 }
 
+function buildPreviewMatchBannerHtml(match) {
+  if (!match) return '';
+  const templateCount = Number(match.templateChannels) || 0;
+  const matched = Number(match.matchedChannels) || 0;
+  const csvCount = Number(match.csvChannels) || 0;
+  const missing = Math.max(0, Number(match.missingChannels) || (templateCount - matched));
+  const extra = Math.max(0, Number(match.extraCsvChannels) || 0);
+  if (!templateCount && !csvCount) return '';
+  const headerNote = match.headerDetected === false
+    ? '（未在 CSV 前 12 行识别到带「通道名_V / _I / _P」后缀的 QEPM 表头）'
+    : '';
+  if (matched === 0) {
+    return '<div class="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-900">'
+      + '⚠️ <b>模板通道未匹配到任何测试数据</b>：已匹配 0 / ' + templateCount + ' 个模板通道' + escapeHtml(headerNote) + '。'
+      + '请检查上传的 CSV 是否为 QEPM 原始数据（表头需包含「通道名_V / _I / _P」列，且通道名与模板一致）。'
+      + '当前预览中 Vavg / Iavg / Pavg 均按 0 处理，请勿直接用于分析。</div>';
+  }
+  if (missing > 0 || extra > 0) {
+    const parts = [];
+    if (missing > 0) parts.push(missing + ' 个模板通道在 CSV 中无对应数据（按 0 处理）');
+    if (extra > 0) parts.push('CSV 中有 ' + extra + ' 个通道不在模板内（已忽略）');
+    const samples = (match.missingSamples || []).slice(0, 3).filter(Boolean);
+    const sampleText = samples.length ? '，例如：' + escapeHtml(samples.join('、')) : '';
+    return '<div class="rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs leading-relaxed text-sky-900">'
+      + 'ℹ️ 已匹配 <b>' + matched + ' / ' + templateCount + '</b> 个模板通道：' + escapeHtml(parts.join('；')) + sampleText + '。</div>';
+  }
+  return '<div class="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs leading-relaxed text-emerald-900">'
+    + '✅ 已匹配全部 <b>' + matched + ' / ' + templateCount + '</b> 个模板通道'
+    + (extra > 0 ? '；CSV 中另有 ' + extra + ' 个通道不在模板内（已忽略）' : '') + '。</div>';
+}
+
+function renderProcessedMatchBanner(showDs) {
+  const box = els.processedMatchBanner;
+  if (!box) return;
+  const html = showDs ? buildPreviewMatchBannerHtml(showDs.previewMatch) : '';
+  box.innerHTML = html;
+  box.classList.toggle('hidden', !html);
+}
+
 function renderProcessedPreview() {
   const headEl = els.processedHead;
   const bodyEl = els.processedBody;
@@ -2847,6 +2922,7 @@ function renderProcessedPreview() {
     // Hide single-table wrapper, show split container
     if (els.processedSingleWrap) els.processedSingleWrap.classList.add('hidden');
     if (els.processedSplitContainer) els.processedSplitContainer.classList.remove('hidden');
+    renderProcessedMatchBanner(null);
     renderSplitProcessedPreview(projGroups);
     return;
   }
@@ -2859,11 +2935,15 @@ function renderProcessedPreview() {
   }
 
   // Nothing selected to preview
-  if (!processedDs.length) return;
+  if (!processedDs.length) {
+    renderProcessedMatchBanner(null);
+    return;
+  }
 
   // Pick which dataset to show: prefer the globally active one when it is
   // among the selected datasets, otherwise the first selected dataset.
   const showDs = processedDs.find((d) => d.id === state.activeDatasetId) || processedDs[0];
+  renderProcessedMatchBanner(showDs);
   const rows = showDs.processedRows;
   if (!rows || !rows.length) return;
 
@@ -3420,9 +3500,7 @@ function scheduleTemplateBuilderSave() {
 }
 
 async function loadBaseTemplateBuilderRows() {
-  const response = await fetch('./template.xlsx', { cache: 'no-cache' });
-  if (!response.ok) throw new Error('标准模板加载失败');
-  const workbook = await XlsxPopulate.fromDataAsync(await response.arrayBuffer());
+  const workbook = await XlsxPopulate.fromDataAsync(await loadBuiltinTemplateBuffer());
   const sheet = workbook.sheet(PREVIEW_SHEET_NAME);
   if (!sheet) throw new Error(`标准模板缺少工作表：${PREVIEW_SHEET_NAME}`);
   const rows = [];
@@ -3442,7 +3520,20 @@ async function loadBaseTemplateBuilderRows() {
     rows.push(values);
   }
   const cover = workbook.sheet('0-封面');
-  const projectName = cover ? String(cover.cell('B7').value() || '') : '';
+  let projectName = '';
+  if (cover) {
+    // 旧模板封面是「项目：DoraG」（B7），生成器模板封面是「项目名称 | 项目名」。
+    const coverRange = cover.usedRange();
+    const maxCoverRow = coverRange ? Math.min(coverRange.endCell().rowNumber(), 40) : 20;
+    for (let row = 1; row <= maxCoverRow; row += 1) {
+      const label = String(cover.cell(row, 1).value() || '').trim().replace(/[：:]\s*$/, '');
+      if (label === '项目名称' || label === '项目') {
+        projectName = String(cover.cell(row, 2).value() || '').trim();
+        break;
+      }
+    }
+    if (!projectName) projectName = String(cover.cell('B7').value() || '').trim();
+  }
   return { projectName, rows };
 }
 
@@ -3522,9 +3613,7 @@ async function exportTemplateBuilderWorkbook() {
   els.templateBuilderExport.innerHTML = '<span class="material-symbols-outlined text-sm animate-spin">progress_activity</span> 正在生成';
   setTemplateBuilderStatus('正在生成文件…');
   try {
-    const response = await fetch('./template.xlsx', { cache: 'no-cache' });
-    if (!response.ok) throw new Error('标准模板加载失败');
-    const workbook = await XlsxPopulate.fromDataAsync(await response.arrayBuffer());
+    const workbook = await XlsxPopulate.fromDataAsync(await loadBuiltinTemplateBuffer());
     const sheet = workbook.sheet(PREVIEW_SHEET_NAME);
     if (!sheet) throw new Error(`标准模板缺少工作表：${PREVIEW_SHEET_NAME}`);
     const cover = workbook.sheet('0-封面');
@@ -4362,6 +4451,25 @@ async function downloadTemplate(id) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+async function downloadBuiltinTemplateExample() {
+  let buffer;
+  try {
+    buffer = await loadBuiltinTemplateBuffer();
+  } catch (error) {
+    alert('下载模板示例失败：' + (error.message || '未知错误'));
+    return;
+  }
+  const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'template.xlsx';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 async function deleteTemplate(id) {
   const record = state.templateItems.find((x) => x.id === id);
   if (!record) return;
@@ -4978,16 +5086,87 @@ function normalizeLookupKey(value) {
   return normalized === undefined || normalized === null ? '' : String(normalized).trim().toUpperCase();
 }
 
+// 找到 QEPM 原始数据里真正的通道表头行：优先在前 12 行内找一行含
+// 「通道名_V / _I / _P」后缀列最多的行；找不到时退回模板约定的第 3 行。
+function locateQepmHeaderRow(csvRows) {
+  const rows = Array.isArray(csvRows) ? csvRows : [];
+  const limit = Math.min(rows.length, 12);
+  let best = null;
+  for (let r = 0; r < limit; r += 1) {
+    const row = rows[r] || [];
+    let hits = 0;
+    for (let c = 0; c < row.length; c += 1) {
+      const h = String(row[c] == null ? '' : row[c]).trim().toUpperCase();
+      if (h.length > 2 && /_(V|I|P)$/.test(h)) hits += 1;
+    }
+    if (hits > 0 && (!best || hits > best.hits)) best = { rowIndex: r, hits };
+  }
+  return best ? { rowIndex: best.rowIndex, detected: true } : { rowIndex: QEPM_HEADER_ROW_INDEX, detected: false };
+}
+
+// 对齐上传 CSV 到模板 6-QEPM原始数据 约定布局：第 3 行通道表头、第 4 行 EPM 映射、
+// 第 5 行起为数据。这样 5-测试原始数据 的 AVERAGE（B5:B100000）与 3 表的 HLOOKUP
+// 在导出的 Excel 里也能对上；已是标准布局（表头就在下标 2 且下一行是 EPM/空行）时原样返回。
+function isBlankCsvRow(row) {
+  if (!Array.isArray(row)) return true;
+  for (let i = 0; i < row.length; i += 1) {
+    if (row[i] !== null && row[i] !== undefined && String(row[i]).trim() !== '') return false;
+  }
+  return true;
+}
+
+function isQepmEpmRow(row) {
+  if (!Array.isArray(row) || !row.length) return false;
+  let cells = 0;
+  let hits = 0;
+  for (let i = 0; i < row.length; i += 1) {
+    const text = String(row[i] == null ? '' : row[i]).trim();
+    if (!text) continue;
+    cells += 1;
+    if (/^EPM\d+/i.test(text)) hits += 1;
+  }
+  return hits > 0 && hits * 2 >= Math.max(1, cells);
+}
+
+function alignCsvRowsForTemplate(csvRows) {
+  const rows = Array.isArray(csvRows) ? csvRows : [];
+  const info = locateQepmHeaderRow(rows);
+  if (!info.detected) return rows;
+  if (info.rowIndex === QEPM_HEADER_ROW_INDEX) {
+    const next = rows[QEPM_HEADER_ROW_INDEX + 1];
+    if (!next || isBlankCsvRow(next) || isQepmEpmRow(next)) return rows;
+    // 表头在约定行但缺少 EPM 映射行：补一个空行，数据从第 5 行（下标 4）开始
+  }
+  const header = rows[info.rowIndex] || [];
+  let rest = rows.slice(info.rowIndex + 1);
+  let epmRow = null;
+  if (rest.length && isQepmEpmRow(rest[0])) {
+    epmRow = rest[0];
+    rest = rest.slice(1);
+  }
+  const aligned = [];
+  for (let i = 0; i < QEPM_HEADER_ROW_INDEX; i += 1) aligned.push([]);
+  aligned.push(header.slice());
+  aligned.push(epmRow ? epmRow.slice() : []);
+  rest.forEach((row) => aligned.push(row));
+  return aligned;
+}
+
 // 从写入的 CSV 数据计算「6-QEPM原始数据」每一列的算术平均值（忽略空串与非数值），
-// 用于复刻 Sheet5 里的 AVERAGE → Sheet3 里的 HLOOKUP 链路。
+// 用于复刻 Sheet5 里的 AVERAGE → Sheet3 里的 HLOOKUP 链路；同时按通道名聚合，
+// 供预览校验「模板通道匹配到多少 CSV 数据」。
 function computeQepmColumnStats(csvRows) {
-  const header = (csvRows && csvRows[QEPM_HEADER_ROW_INDEX]) || [];
+  const rows = Array.isArray(csvRows) ? csvRows : [];
+  const headerInfo = locateQepmHeaderRow(rows);
+  const headerRowIndex = headerInfo.rowIndex;
+  const header = rows[headerRowIndex] || [];
   const colCount = header.length;
   const sums = new Array(colCount).fill(0);
   const counts = new Array(colCount).fill(0);
-  const total = Array.isArray(csvRows) ? csvRows.length : 0;
-  for (let i = QEPM_DATA_START_INDEX; i < total; i += 1) {
-    const row = csvRows[i];
+  const total = rows.length;
+  const dataStartRowIndex = headerRowIndex + 1;
+  for (let i = dataStartRowIndex; i < total; i += 1) {
+    const row = rows[i];
     if (!row) continue;
     const n = Math.min(row.length, colCount);
     for (let c = 0; c < n; c += 1) {
@@ -4997,12 +5176,42 @@ function computeQepmColumnStats(csvRows) {
       counts[c] += 1;
     }
   }
-  return { header, sums, counts };
+  const channelMap = new Map();
+  for (let c = 0; c < colCount; c += 1) {
+    const h = normalizeLookupKey(header[c]);
+    if (!h || h.length <= 2) continue;
+    const suffix = h.slice(-2);
+    if (suffix !== '_V' && suffix !== '_I' && suffix !== '_P') continue;
+    const base = h.slice(0, -2);
+    if (!base) continue;
+    let entry = channelMap.get(base);
+    if (!entry) {
+      entry = { V: null, I: null, P: null };
+      channelMap.set(base, entry);
+    }
+    entry[suffix.charAt(1)] = counts[c] > 0 ? sums[c] / counts[c] : null;
+  }
+  return {
+    header,
+    sums,
+    counts,
+    headerRowIndex,
+    dataStartRowIndex,
+    headerDetected: headerInfo.detected,
+    channelMap,
+  };
 }
 
 function averageForChannelSuffix(stats, channel, suffix) {
-  const target = `${normalizeLookupKey(channel)}${String(suffix || '').toUpperCase()}`;
-  if (!target) return null;
+  const key = normalizeLookupKey(channel);
+  if (!key) return null;
+  const entry = stats && stats.channelMap ? stats.channelMap.get(key) : null;
+  if (entry) {
+    const slot = String(suffix || '').toUpperCase().replace(/^_/, '');
+    const value = entry[slot];
+    return typeof value === 'number' ? value : null;
+  }
+  const target = `${key}${String(suffix || '').toUpperCase()}`;
   const { header, sums, counts } = stats;
   for (let c = 0; c < header.length; c += 1) {
     const h = normalizeLookupKey(header[c]);
@@ -5038,7 +5247,80 @@ function previewFallbackCols() {
     powerAtVbattCol: COL_U_PWR_VBATT,
     includeInSumCol: COL_V_INCLUDE_SUM,
     powerInSumCol: COL_W_POWER_IN_SUM,
+    qcCol: 11,
+    netMinusCol: 8,
   };
+}
+
+// 表头文案归一化：去空白/下划线、全角括号转半角、转小写。
+// 用来按文案（而不是易受有无「=」、$ 绝对引用、_xlfn. 包装影响的公式串）定位列。
+function normalizePreviewHeader(value) {
+  return String(value == null ? '' : value)
+    .replace(/\u00a0/g, ' ')
+    .replace(/\s+/g, '')
+    .replace(/[（）]/g, (m) => (m === '（' ? '(' : ')'))
+    .replace(/_/g, '')
+    .toLowerCase();
+}
+
+function readPreviewCellText(sheet, row, col) {
+  if (!sheet || !row || !col) return '';
+  try {
+    const cell = sheet.cell(row, col);
+    const value = cell.value();
+    if (value === null || value === undefined) return '';
+    return String(value).trim();
+  } catch {
+    return '';
+  }
+}
+
+// 3_功耗采集数据表 的列定位：先按表头文案（模块…QC、QEPM 通道、Vavg/Iavg/Pavg、
+// DCDC/LDO、Total Efficiency、Power @VBATT、Include in Sum?、Power in Sum），
+// 再用公式兜底。兼容内置旧模板（24 列，含 NI 列）与生成器新模板（23 列，无 NI 列）。
+function detectPreviewColumnHeaders(previewSheet, endRow, endCol) {
+  const found = {};
+  const maxRow = Math.min(endRow, 6);
+  const maxCol = Math.min(endCol, 40);
+  const consider = (col, raw) => {
+    const text = normalizePreviewHeader(raw);
+    if (!text || text.length > 40) return;
+    if (found.channelCol === undefined && text.indexOf('qepm') !== -1 && (text.indexOf('通道编号') !== -1 || text.indexOf('通道') !== -1)) {
+      found.channelCol = col;
+    }
+    if (found.qcCol === undefined && (text === '采样通道qc' || text === 'qc' || text === 'qc通道')) found.qcCol = col;
+    if (found.netMinusCol === undefined && (text === '采样通道net-' || text === 'net-' || text === 'net−' || text === '采样通道net−')) found.netMinusCol = col;
+    if (found.vavgCol === undefined && (text === 'vavg(v)' || text === 'vavg' || text === 'vavg(ma)')) found.vavgCol = col;
+    if (found.iavgCol === undefined && (text === 'iavg(ma)' || text === 'iavg' || text === 'iavg(a)')) found.iavgCol = col;
+    if (found.pavgCol === undefined && (text === 'pavg(mw)' || text === 'pavg' || text === 'pavg(w)')) found.pavgCol = col;
+    if (found.dcdcKeyCol === undefined && (text === 'dcdc' || text.indexOf('输入电源-1级dcdc') !== -1)) found.dcdcKeyCol = col;
+    if (found.ldoKeyCol === undefined && (text === 'ldo' || text.indexOf('输入电源-2级ldo') !== -1)) found.ldoKeyCol = col;
+    if (found.totalEffCol === undefined && text.indexOf('totalefficiency') !== -1) found.totalEffCol = col;
+    if (found.powerAtVbattCol === undefined && (text.indexOf('power@vbatt') !== -1 || (text.indexOf('power') !== -1 && text.indexOf('vbatt') !== -1))) found.powerAtVbattCol = col;
+    if (found.includeInSumCol === undefined && text.indexOf('includeinsum') !== -1) found.includeInSumCol = col;
+    if (found.powerInSumCol === undefined && text.indexOf('powerinsum') !== -1) found.powerInSumCol = col;
+  };
+  for (let r = 1; r <= maxRow; r += 1) {
+    for (let c = 1; c <= maxCol; c += 1) consider(c, readPreviewCellText(previewSheet, r, c));
+  }
+  if (found.dcdcKeyCol !== undefined && found.dcdcEffCol === undefined) found.dcdcEffCol = found.dcdcKeyCol + 1;
+  if (found.ldoKeyCol !== undefined && found.ldoEffCol === undefined) found.ldoEffCol = found.ldoKeyCol + 1;
+  return found;
+}
+
+// xlsx-populate 的 cell.formula() 不带前导「=」，旧实现直接 charAt(0)==='=' 过滤，
+// 导致所有公式被跳过、列探测永远退回错位的常量。这里统一补上「=」。
+function readPreviewFormula(sheet, row, col) {
+  if (!sheet || !row || !col) return '';
+  try {
+    const formula = sheet.cell(row, col).formula();
+    if (typeof formula !== 'string') return '';
+    const trimmed = formula.trim();
+    if (!trimmed) return '';
+    return trimmed.charAt(0) === '=' ? trimmed : `=${trimmed}`;
+  } catch {
+    return '';
+  }
 }
 
 function detectPreviewFormulaColumns(previewSheet) {
@@ -5046,77 +5328,84 @@ function detectPreviewFormulaColumns(previewSheet) {
   if (!usedRange) return previewFallbackCols();
   const endRow = Math.min(usedRange.endCell().rowNumber(), 40);
   const endCol = Math.min(usedRange.endCell().columnNumber(), 60);
-  const info = previewFallbackCols();
-  let foundAny = false;
+  const headerCols = detectPreviewColumnHeaders(previewSheet, endRow, endCol);
+  const info = Object.assign(previewFallbackCols(), headerCols);
+  const locked = new Set(Object.keys(headerCols));
+  let foundFormula = false;
+
+  const setIfUnset = (key, value) => {
+    if (value === undefined || value === null || value < 1) return;
+    if (locked.has(key) && info[key] !== undefined) return;
+    info[key] = value;
+    foundFormula = true;
+  };
 
   for (let r = 3; r <= endRow; r += 1) {
     for (let c = 1; c <= endCol; c += 1) {
-      let formula = null;
-      try { formula = previewSheet.cell(r, c).formula(); } catch { formula = null; }
-      if (!formula || typeof formula !== 'string' || formula.charAt(0) !== '=') continue;
+      const formula = readPreviewFormula(previewSheet, r, c);
+      if (!formula) continue;
 
-      let match = formula.match(/HLOOKUP\("\*"&([A-Z]+)\d+&"_V"/i);
+      let match = formula.match(/HLOOKUP\(\s*"\*"\s*&\s*\$?([A-Z]+)\$?\d+\s*&\s*"_V"/i);
       if (match) {
-        info.vavgCol = c;
-        info.channelCol = colLettersToNumber(match[1]);
-        foundAny = true;
+        setIfUnset('vavgCol', c);
+        setIfUnset('channelCol', colLettersToNumber(match[1]));
         continue;
       }
-      match = formula.match(/HLOOKUP\("\*"&([A-Z]+)\d+&"_I"/i);
+      match = formula.match(/HLOOKUP\(\s*"\*"\s*&\s*\$?([A-Z]+)\$?\d+\s*&\s*"_I"/i);
       if (match) {
-        info.iavgCol = c;
-        info.channelCol = colLettersToNumber(match[1]);
-        foundAny = true;
+        setIfUnset('iavgCol', c);
+        setIfUnset('channelCol', colLettersToNumber(match[1]));
         continue;
       }
-      match = formula.match(/HLOOKUP\("\*"&([A-Z]+)\d+&"_P"/i);
+      match = formula.match(/HLOOKUP\(\s*"\*"\s*&\s*\$?([A-Z]+)\$?\d+\s*&\s*"_P"/i);
       if (match) {
-        info.pavgCol = c;
-        info.channelCol = colLettersToNumber(match[1]);
-        foundAny = true;
+        setIfUnset('pavgCol', c);
+        setIfUnset('channelCol', colLettersToNumber(match[1]));
         continue;
       }
-      match = formula.match(/^=IF\(([A-Z]+)\d+="-",1,VLOOKUP\(\1\d+,'2_电源信息表'!\$B\$\d+:\$M\$\d+,12,FALSE\)\)$/i);
+      match = formula.match(/VLOOKUP\(\s*\$?([A-Z]+)\$?\d+\s*,\s*'2_电源信息表'!\$B\$\d+:\$M\$\d+\s*,\s*12\s*,\s*FALSE\s*\)/i);
       if (match) {
-        info.dcdcEffCol = c;
-        info.dcdcKeyCol = colLettersToNumber(match[1]);
-        foundAny = true;
+        setIfUnset('dcdcEffCol', c);
+        setIfUnset('dcdcKeyCol', colLettersToNumber(match[1]));
         continue;
       }
-      match = formula.match(/^=IF\(([A-Z]+)\d+="-",1,VLOOKUP\(\1\d+,'2_电源信息表'!\$B\$\d+:\$[IM]\$\d+,(8|12),FALSE\)\)$/i);
+      match = formula.match(/VLOOKUP\(\s*\$?([A-Z]+)\$?\d+\s*,\s*'2_电源信息表'!\$B\$\d+:\$[IM]\$\d+\s*,\s*(8|12)\s*,\s*FALSE\s*\)/i);
       if (match) {
-        info.ldoEffCol = c;
-        info.ldoKeyCol = colLettersToNumber(match[1]);
-        foundAny = true;
+        setIfUnset('ldoEffCol', c);
+        setIfUnset('ldoKeyCol', colLettersToNumber(match[1]));
         continue;
       }
-      match = formula.match(/^=([A-Z]+)\d+\*([A-Z]+)\d+$/i);
+      match = formula.match(/^=\$?([A-Z]+)\$?\d+\s*\*\s*\$?([A-Z]+)\$?\d+$/i);
       if (match) {
-        info.totalEffCol = c;
-        foundAny = true;
+        setIfUnset('totalEffCol', c);
         continue;
       }
-      match = formula.match(/^=([A-Z]+)\d+\/([A-Z]+)\d+$/i);
+      match = formula.match(/^=(?:IFERROR\(\s*)?\$?([A-Z]+)\$?\d+\s*\/\s*\$?([A-Z]+)\$?\d+(?:\s*,\s*0\s*\))?$/i);
       if (match) {
         const numeratorCol = colLettersToNumber(match[1]);
         const denominatorCol = colLettersToNumber(match[2]);
-        if (numeratorCol > 0 && denominatorCol > 0) {
+        if (numeratorCol > 0 && denominatorCol > 0 && !locked.has('powerAtVbattCol')) {
           info.powerAtVbattCol = c;
           info.totalEffCol = denominatorCol;
-          foundAny = true;
+          foundFormula = true;
         }
         continue;
       }
-      match = formula.match(/^=IF\(([A-Z]+)\d+="Y",([A-Z]+)\d+,0\)$/i);
+      match = formula.match(/^=IF\(\s*\$?([A-Z]+)\$?\d+\s*=\s*"Y"\s*,\s*\$?([A-Z]+)\$?\d+\s*,\s*0\s*\)$/i);
       if (match) {
-        info.powerInSumCol = c;
-        info.includeInSumCol = colLettersToNumber(match[1]);
-        info.powerAtVbattCol = colLettersToNumber(match[2]);
-        foundAny = true;
+        if (!locked.has('powerInSumCol')) {
+          info.powerInSumCol = c;
+          info.includeInSumCol = colLettersToNumber(match[1]);
+          info.powerAtVbattCol = colLettersToNumber(match[2]);
+          foundFormula = true;
+        }
       }
     }
   }
-  return foundAny ? info : previewFallbackCols();
+  info.__headerDetected = Object.keys(headerCols).length >= 4 && headerCols.vavgCol !== undefined
+    && headerCols.iavgCol !== undefined && headerCols.pavgCol !== undefined && headerCols.channelCol !== undefined;
+  info.__formulaDetected = foundFormula;
+  return info;
 }
 
 function buildExactLookupMap(sheet, startRow, endRow, keyCol, valueCol) {
@@ -5155,12 +5444,57 @@ function interpolateSeries(x, xs, ys) {
   return left.y + ((x - left.x) / (right.x - left.x)) * (right.y - left.y);
 }
 
-function buildDcdcEfficiencyMap(sheet, currentByRail) {
+// 2_电源信息表 的行位置不写死（内置旧模板与生成器模板的 SMPS/LDO 行数不同）：
+// 通过「Efficiency by Load」表头找到负载点行，再找 SMPS 第一行；通过表头里的
+// 「LDO」列定位 LDO 数据区。返回空值时预览公式按 0 兜底。
+function locatePowerSheetLayout(sheet) {
+  const layout = { loadsRow: 0, smpsFirst: 0, smpsLast: 0, ldoFirst: 0, ldoLast: 0 };
+  if (!sheet) return layout;
+  const used = sheet.usedRange();
+  const maxRow = used ? used.endCell().rowNumber() : 200;
+  for (let r = 1; r <= Math.min(maxRow, 16); r += 1) {
+    for (let c = 1; c <= 14; c += 1) {
+      const text = normalizePreviewHeader(readPreviewCellText(sheet, r, c));
+      if (text.indexOf('efficiencybyload') === -1) continue;
+      layout.loadsRow = r + 1;
+      let first = r + 2;
+      while (first <= maxRow && !normalizeLookupKey(readPreviewCellText(sheet, first, 2))) first += 1;
+      layout.smpsFirst = first;
+      let last = first - 1;
+      for (let row = first; row <= Math.min(maxRow, first + 80); row += 1) {
+        if (normalizeLookupKey(readPreviewCellText(sheet, row, 2))) last = row;
+        else if (row > first) break;
+      }
+      layout.smpsLast = last;
+      break;
+    }
+    if (layout.loadsRow) break;
+  }
+  for (let r = 1; r <= Math.min(maxRow, 60); r += 1) {
+    const text = normalizePreviewHeader(readPreviewCellText(sheet, r, 2));
+    if (text !== 'ldo') continue;
+    let first = r + 1;
+    while (first <= maxRow && !normalizeLookupKey(readPreviewCellText(sheet, first, 2))) first += 1;
+    layout.ldoFirst = first;
+    let last = first - 1;
+    for (let row = first; row <= Math.min(maxRow, first + 80); row += 1) {
+      if (normalizeLookupKey(readPreviewCellText(sheet, row, 2))) last = row;
+      else if (row > first) break;
+    }
+    layout.ldoLast = last;
+    break;
+  }
+  return layout;
+}
+
+function buildDcdcEfficiencyMap(sheet, currentByRail, layout) {
   const map = new Map();
   if (!sheet) return map;
+  const area = layout || locatePowerSheetLayout(sheet);
   const loads = [];
-  for (let col = 5; col <= 11; col += 1) loads.push(sheet.cell(8, col).value());
-  for (let row = 9; row <= 31; row += 1) {
+  for (let col = 5; col <= 11; col += 1) loads.push(sheet.cell(area.loadsRow || 7, col).value());
+  if (!area.smpsFirst) return map;
+  for (let row = area.smpsFirst; row <= area.smpsLast; row += 1) {
     const key = normalizeLookupKey(sheet.cell(row, 2).value());
     if (!key || map.has(key)) continue;
     const efficiencies = [];
@@ -5173,14 +5507,57 @@ function buildDcdcEfficiencyMap(sheet, currentByRail) {
   return map;
 }
 
-function readPreviewFormula(sheet, row, col) {
-  if (!sheet || !row || !col) return '';
-  try {
-    const formula = sheet.cell(row, col).formula();
-    return typeof formula === 'string' ? formula : '';
-  } catch {
-    return '';
+// LDO 效率：优先读 2_电源信息表 的缓存值（旧模板），没有缓存值时按 V_Out / V_In 计算
+// （生成器产出的模板公式单元格不带缓存值）。
+function buildLdoEfficiencyMap(sheet, layout) {
+  const map = new Map();
+  if (!sheet) return map;
+  const area = layout || locatePowerSheetLayout(sheet);
+  if (!area.ldoFirst) return map;
+  for (let row = area.ldoFirst; row <= area.ldoLast; row += 1) {
+    const key = normalizeLookupKey(sheet.cell(row, 2).value());
+    if (!key || map.has(key)) continue;
+    let eff = toFiniteNumber(sheet.cell(row, 9).value());
+    if (!Number.isFinite(eff)) {
+      const vIn = toFiniteNumber(sheet.cell(row, 7).value());
+      const vOut = toFiniteNumber(sheet.cell(row, 8).value());
+      if (Number.isFinite(vIn) && Number.isFinite(vOut) && vIn !== 0) eff = vOut / vIn;
+    }
+    if (Number.isFinite(eff)) map.set(key, eff);
   }
+  return map;
+}
+
+// 通道名优先读 3 表里缓存的通道文本；生成器产出的模板公式单元格没有缓存值，
+// 此时按生成规则用「采样通道QC」+「采样通道 NET-」拼出通道名（NET- 为空或 '-' 时只用 QC）。
+function readPreviewChannelName(sheet, row, cols) {
+  const direct = readSheetCellText(sheet, row, cols.channelCol);
+  if (direct && direct.indexOf('=') !== 0) return direct;
+  const qc = readSheetCellText(sheet, row, cols.qcCol);
+  const netMinus = readSheetCellText(sheet, row, cols.netMinusCol);
+  if (!qc) return direct;
+  if (!netMinus || netMinus === '-' || netMinus === '−') return qc;
+  return `${qc}_${netMinus}`;
+}
+
+function readTemplateLayoutVersion(workbook) {
+  try {
+    const cover = workbook.sheet('0-封面');
+    if (!cover) return '';
+    const used = cover.usedRange();
+    if (!used) return '';
+    const maxR = Math.min(used.endCell().rowNumber(), 40);
+    const maxC = Math.min(used.endCell().columnNumber(), 6);
+    for (let r = 1; r <= maxR; r += 1) {
+      for (let c = 1; c <= maxC; c += 1) {
+        const text = normalizePreviewHeader(readPreviewCellText(cover, r, c));
+        if (text !== '模板结构版本' && text !== 'layoutversion') continue;
+        const version = readPreviewCellText(cover, r, c + 1);
+        if (version) return version;
+      }
+    }
+  } catch { /* ignore */ }
+  return '';
 }
 
 function buildPreviewValueOverrides(workbook, previewSheet, csvRows) {
@@ -5191,6 +5568,7 @@ function buildPreviewValueOverrides(workbook, previewSheet, csvRows) {
   const cols = detectPreviewFormulaColumns(previewSheet);
   const overrides = {};
   const rowStates = [];
+  const templateChannelSet = new Set();
 
   // 模板前两行是表头，真实数据从第 3 行开始；这里必须从第 3 行起算，
   // 否则首条数据会落回模板缓存值，表现成“幽灵数据”。
@@ -5198,7 +5576,9 @@ function buildPreviewValueOverrides(workbook, previewSheet, csvRows) {
     const vFormula = readPreviewFormula(previewSheet, row, cols.vavgCol);
     if (!vFormula || !/HLOOKUP/i.test(vFormula)) continue;
 
-    const channel = readSheetCellText(previewSheet, row, cols.channelCol);
+    const channel = readPreviewChannelName(previewSheet, row, cols);
+    const channelKey = normalizeLookupKey(channel);
+    if (channelKey && channelKey !== '-' && channelKey !== '−') templateChannelSet.add(channelKey);
     const vAvg = averageForChannelSuffix(stats, channel, '_V');
     const iAvg = averageForChannelSuffix(stats, channel, '_I');
     const pAvg = averageForChannelSuffix(stats, channel, '_P');
@@ -5209,6 +5589,8 @@ function buildPreviewValueOverrides(workbook, previewSheet, csvRows) {
     overrides[`${row},${cols.vavgCol}`] = vVal;
     overrides[`${row},${cols.iavgCol}`] = iVal;
     overrides[`${row},${cols.pavgCol}`] = pVal;
+    // 生成器模板的通道列是公式（无缓存值），预览里用解析出的通道名覆盖，避免通道列为空
+    if (channel) overrides[`${row},${cols.channelCol}`] = channel;
 
     rowStates.push({
       row,
@@ -5221,7 +5603,37 @@ function buildPreviewValueOverrides(workbook, previewSheet, csvRows) {
     });
   }
 
-  if (!rowStates.length) return null;
+  const matched = [];
+  const missing = [];
+  templateChannelSet.forEach((channelKey) => {
+    const entry = stats.channelMap ? stats.channelMap.get(channelKey) : null;
+    if (entry && (entry.V !== null || entry.I !== null || entry.P !== null)) matched.push(channelKey);
+    else missing.push(channelKey);
+  });
+  const csvChannelsWithData = [];
+  if (stats.channelMap) {
+    stats.channelMap.forEach((entry, key) => {
+      if (entry && (entry.V !== null || entry.I !== null || entry.P !== null)) csvChannelsWithData.push(key);
+    });
+  }
+  const extraChannels = csvChannelsWithData.filter((key) => !templateChannelSet.has(key));
+  const headerColsDetected = !!cols.__headerDetected;
+  const structureOk = headerColsDetected || !!cols.__formulaDetected;
+  const match = {
+    templateChannels: templateChannelSet.size,
+    matchedChannels: matched.length,
+    missingChannels: missing.length,
+    csvChannels: csvChannelsWithData.length,
+    extraCsvChannels: extraChannels.length,
+    missingSamples: missing.slice(0, 5),
+    headerRowIndex: stats.headerRowIndex,
+    headerDetected: !!stats.headerDetected,
+    headerColsDetected,
+    structureOk,
+    layoutVersion: readTemplateLayoutVersion(workbook),
+  };
+
+  if (!rowStates.length) return { overrides, match };
 
   const currentByRail = {};
   rowStates.forEach(({ dcdcKey, iVal }) => {
@@ -5230,9 +5642,16 @@ function buildPreviewValueOverrides(workbook, previewSheet, csvRows) {
   });
 
   const powerSheet = workbook.sheet('2_电源信息表');
-  const dcdcEffMap = buildDcdcEfficiencyMap(powerSheet, currentByRail);
-  const cachedDcdcEffMap = buildExactLookupMap(powerSheet, 9, 31, 2, 13);
-  const ldoEffMap = buildExactLookupMap(powerSheet, 1, 167, 2, 9);
+  const powerLayout = locatePowerSheetLayout(powerSheet);
+  const dcdcEffMap = buildDcdcEfficiencyMap(powerSheet, currentByRail, powerLayout);
+  const cachedDcdcEffMap = buildExactLookupMap(
+    powerSheet,
+    powerLayout.smpsFirst || 8,
+    powerLayout.smpsLast || 26,
+    2,
+    13
+  );
+  const ldoEffMap = buildLdoEfficiencyMap(powerSheet, powerLayout);
 
   rowStates.forEach(({ row, pVal, dcdcKey, ldoKey, includeInSum, sFormula }) => {
     let qVal;
@@ -5247,7 +5666,7 @@ function buildPreviewValueOverrides(workbook, previewSheet, csvRows) {
     let sVal;
     if (!ldoKey) sVal = toFiniteNumber(previewSheet.cell(row, cols.ldoEffCol).value());
     else if (ldoKey === '-') sVal = 1;
-    else if (/\$B\$9:\$M\$31,12,FALSE/i.test(sFormula)) {
+    else if (/,\s*12\s*,\s*FALSE\s*\)/i.test(sFormula)) {
       sVal = toFiniteNumber(dcdcEffMap.get(ldoKey));
       if (!Number.isFinite(sVal)) sVal = toFiniteNumber(cachedDcdcEffMap.get(ldoKey));
     } else {
@@ -5266,7 +5685,7 @@ function buildPreviewValueOverrides(workbook, previewSheet, csvRows) {
     overrides[`${row},${cols.powerInSumCol}`] = powerInSum;
   });
 
-  return overrides;
+  return { overrides, match };
 }
 
 // 兜底：在 workbook.xml 的 <calcPr> 上设置 fullCalcOnLoad="1"，
@@ -5298,14 +5717,17 @@ async function buildDatasetResult(ds, onProgress) {
   const targetSheet = workbook.sheet(TARGET_SHEET_NAME);
   if (!targetSheet) throw new Error(`模板中未找到工作表：${TARGET_SHEET_NAME}`);
   if (onProgress) onProgress(10, '写入数据...');
-  await writeCsvRowsToSheet(targetSheet, ds.csvRows, (batchPct) => {
+  const alignedCsvRows = alignCsvRowsForTemplate(ds.csvRows);
+  await writeCsvRowsToSheet(targetSheet, alignedCsvRows, (batchPct) => {
     if (onProgress) onProgress(10 + batchPct * 55, '写入数据...');
   });
   const previewSheet = workbook.sheet(PREVIEW_SHEET_NAME);
   if (!previewSheet) throw new Error(`模板中未找到预览工作表：${PREVIEW_SHEET_NAME}`);
   if (onProgress) onProgress(67, '计算预览结果...');
   await waitForNextFrame();
-  const previewValueOverrides = buildPreviewValueOverrides(workbook, previewSheet, ds.csvRows);
+  const previewResult = buildPreviewValueOverrides(workbook, previewSheet, ds.csvRows);
+  const previewValueOverrides = previewResult ? previewResult.overrides : null;
+  ds.previewMatch = previewResult ? previewResult.match : null;
   forceFullCalcOnLoad(workbook);
   if (onProgress) onProgress(75, '读取预览...');
   await waitForNextFrame();
@@ -5533,9 +5955,19 @@ async function runExport() {
     setProgress(100, '✓ 导出完成');
     await waitForNextFrame();
     els.mainStatus.textContent = '已生成结果';
-    els.downloadTip.textContent = total > 1
+    const zeroMatch = targets.filter((ds) => ds.previewMatch
+      && ds.previewMatch.templateChannels > 0 && ds.previewMatch.matchedChannels === 0);
+    const partialMatch = targets.filter((ds) => ds.previewMatch
+      && ds.previewMatch.matchedChannels > 0 && ds.previewMatch.missingChannels > 0);
+    let doneTip = total > 1
       ? `已完成 ${total} 组数据处理。已自动打开结果预览，并生成对比区快照。`
       : `已完成处理：CSV 已写入"${TARGET_SHEET_NAME}"，预览取自"${PREVIEW_SHEET_NAME}"。`;
+    if (zeroMatch.length) {
+      doneTip = `已完成 ${total} 组数据处理，但${zeroMatch.length === total ? '' : `其中 ${zeroMatch.length} 组`}未匹配到任何模板通道（0 匹配），请查看预览上方的黄色提示并核对 CSV 表头。`;
+    } else if (partialMatch.length) {
+      doneTip += `（${partialMatch.length} 组有部分模板通道在 CSV 中无对应数据，已按 0 处理，详见预览上方提示）`;
+    }
+    els.downloadTip.textContent = doneTip;
     els.resultActions.classList.remove('hidden');
     els.exportBtn.innerHTML = '<span class="material-symbols-outlined">refresh</span> 重新生成结果';
     renderProcessedPreview();
@@ -8125,6 +8557,9 @@ function bindEvents() {
     // ================================================================
     const AUTO_GEN_PROJECT_KEY = 'sampling_channel_project_name_v1';
     const BREAKDOWN_SHEET_NAMES = ['0-封面', '1_电源配置表', '2_电源信息表', '3_功耗采集数据表', '4-统计', '5-测试原始数据', '6-QEPM原始数据', '附录-DOU测试场景'];
+    // 模板结构版本标记（写入 0-封面「模板结构版本」行）：3_功耗采集数据表 23 列、无 NI 列。
+    // 预览解析按表头文案定位列，版本标记用于排查「内置模板与生成器结构不一致」问题。
+    const TEMPLATE_LAYOUT_VERSION = 'v2-23col';
 
     // 1_电源配置表 A-O（15 列）
     const POWER_CONFIG_HEADERS = ['模块', '子模块', 'tiny模块', 'power domain', '优先级', 'NET', '采样通道 NET+', '采样通道 NET-', '采样电阻', '电阻位号', '采样通道QC', '输入电源-1级_DCDC', '输入电源-2级_LDO', '备注', '原理图CHECK'];
@@ -8583,6 +9018,8 @@ function bindEvents() {
         ['附录-DOU测试场景', 'DOU 测试场景记录'],
         [],
         ['填写顺序', '1. 补 2_电源信息表 的电压与效率 → 2. 用 5/6 表粘贴实测数据 → 3. 在 3 表标 Y/N 决定是否纳入汇总 → 4. 查看 4-统计'],
+        ['模板结构版本', TEMPLATE_LAYOUT_VERSION],
+        ['结构说明', '3_功耗采集数据表固定 23 列（A-W，无采样通道 NI 列）；调整列结构时需同步升级页面预览解析并更新本版本号'],
       ];
       workbook.SheetNames.push('0-封面');
       workbook.Sheets['0-封面'] = scSheetFromAoa(cover, {
@@ -10990,6 +11427,13 @@ function bindEvents() {
     els.downloadTemplateBtn.addEventListener('click', () => {
       if (!state.activeProject) { alert('请先选择一个项目。'); return; }
       downloadTemplate(state.activeProject.id);
+    });
+  }
+
+  if (els.builtinTemplateDownloadLink) {
+    els.builtinTemplateDownloadLink.addEventListener('click', (event) => {
+      event.preventDefault();
+      downloadBuiltinTemplateExample();
     });
   }
 
