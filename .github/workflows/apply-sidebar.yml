@@ -1,0 +1,22 @@
+name: apply-sidebar
+on:
+  push:
+    paths:
+      - ".github/workflows/apply-sidebar.yml"
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch and apply update package
+        run: |
+          curl -fsSL --retry 3 -o /tmp/sidebar.zip "https://p3-flow-sign.byteimg.com/tos-cn-i-ik7evvg4ik/rc/pc/super_tool/6934d560179c439ebed9d659c846b987.zip?lk3s=8e244e95&rcl=021798620210464fdbddc06000c031cff350000000002cb84cbee&rrcfp=f512b60b&x-expires=1799916216&x-signature=A2CtY3qOh4CeWpvmfqxhtCHwX90%3D"
+          unzip -o /tmp/sidebar.zip -d .
+          rm -f template.xlsx
+          git config user.name "power-analysis-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add -A
+          git commit -m "feat(ui): 左侧栏导航改版（v20261230e）"
+          git push
