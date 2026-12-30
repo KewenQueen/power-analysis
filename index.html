@@ -22,7 +22,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700;800&display=swap" rel="stylesheet" />
     <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined" rel="stylesheet" />
     <script src="https://cdn.tailwindcss.com"></script>
-    <link rel="stylesheet" href="./style.css?v=20261202k" />
+    <link rel="stylesheet" href="./style.css?v=20261230e" />
     <link rel="stylesheet" href="./endurance.css?v=20261202k" />
   </head>
   <body>
@@ -167,207 +167,100 @@
     <div id="headerTooltip" class="header-tooltip hidden"></div>
 
     <div id="appShell" class="hidden">
-    <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 relative">
-      <!-- Top bar with account status -->
-      <div id="appTopBar" class="flex items-center justify-between mb-4">
-        <h1 class="text-3xl md:text-4xl font-extrabold tracking-tight text-slate-900 leading-tight">功耗续航工作台</h1>
-        <div class="flex items-center gap-3">
-          <div id="adminBadge" class="admin-badge hidden">
-            <span class="material-symbols-outlined text-sm">shield_person</span>
-            管理员模式
-          </div>
-          <span id="currentUserEmail" class="user-email"></span>
-          <button id="logoutBtn" class="admin-toggle-btn rounded-2xl px-4 py-2 text-sm font-semibold">
-            <span class="material-symbols-outlined text-sm">logout</span>
-            退出登录
+      <!-- ===== 左侧栏导航 ===== -->
+      <aside id="appSidebar" class="app-sidebar" aria-label="功能导航">
+        <div class="app-sidebar-brand">
+          <span class="app-sidebar-logo"><span class="material-symbols-outlined">bolt</span></span>
+          <span class="app-sidebar-brandtext">
+            <strong>功耗续航工作台</strong>
+            <small>POWER WORKSPACE</small>
+          </span>
+        </div>
+
+        <nav class="app-sidebar-nav" aria-label="主导航">
+          <div class="app-sidebar-label">功能导航</div>
+          <button type="button" class="app-sidebar-item" data-feature-target="devicePowerDbPage">
+            <span class="app-sidebar-ico ico-violet"><span class="material-symbols-outlined">database</span></span>
+            <span class="app-sidebar-txt">器件功耗数据库</span>
           </button>
-        </div>
-      </div>
 
-      <!-- 操作指南 -->
-      <section id="homeGuideSection" class="top-dual-section">
-        <div class="guide-card top-guide-card rounded-3xl p-5">
-          <details class="guide-details">
-            <summary class="guide-summary">
-              <span class="material-symbols-outlined text-indigo-600">checklist</span>
-              <span class="guide-summary-title">操作指南</span>
-              <span class="guide-summary-hint">点击展开 / 折叠</span>
-              <a href="https://bytedance.larkoffice.com/docx/P7xOdBzT6oU0WfxeqM9cXtpfnMh" target="_blank" rel="noopener" class="guide-doc-link" onclick="event.stopPropagation();" title="打开完整使用手册（飞书文档）">
-                <span class="material-symbols-outlined text-sm align-middle mr-1">menu_book</span>
-                完整使用手册
-              </a>
-              <span class="material-symbols-outlined guide-summary-arrow">expand_more</span>
-            </summary>
-
-            <div class="guide-details-body">
-              <div class="mt-3 guide-block">
-                <div class="guide-block-title">
-                  <span class="material-symbols-outlined text-indigo-600 text-base align-middle mr-1">bolt</span>
-                  基础流程
-                </div>
-                <ol class="mt-1 space-y-1.5 text-slate-700 leading-6 list-decimal list-inside text-sm">
-                  <li>右侧「<strong>项目模板管理</strong>」中选择模板；管理员上传后所有成员/设备均可见（模板已服务端共享）</li>
-                  <li>下方「<strong>文件导入</strong>」上传 CSV，可一次导入多份；<strong>每份 CSV 可分别选择对应项目</strong></li>
-                  <li>点击「<strong>结果导出</strong>」，进度条完成后即可查看结果</li>
-                  <li>「<strong>预览结果</strong>」查看 Sheet3，「<strong>下载 XLSX</strong>」保存本地（保留模板格式与其它 Sheet）</li>
-                </ol>
-              </div>
-
-              <div class="mt-3 guide-block">
-                <div class="guide-block-title">
-                  <span class="material-symbols-outlined text-indigo-600 text-base align-middle mr-1">preview</span>
-                  结果预览
-                </div>
-                <ul class="mt-1 space-y-1 text-slate-700 leading-6 list-disc list-inside text-sm">
-                  <li>单项目多份 → 顶部下拉切换；多项目 → 自动按项目<strong>分栏并排</strong></li>
-                  <li>数据居中显示 2 位小数，表头列宽可拖动；点击 <strong>QEPM 采样通道</strong> 单元格可看该通道的功率波形</li>
-                  <li>「<strong>数据组选择</strong>」面板可自由勾选哪些数据进入预览、加入哪个对比组</li>
-                </ul>
-              </div>
-
-              <div class="mt-3 guide-block">
-                <div class="guide-block-title">
-                  <span class="material-symbols-outlined text-indigo-600 text-base align-middle mr-1">compare_arrows</span>
-                  结果对比
-                </div>
-                <ul class="mt-1 space-y-1 text-slate-700 leading-6 list-disc list-inside text-sm">
-                  <li>右上「<strong>新建对比组</strong>」可建多个方案，同一份数据可加入多个组</li>
-                  <li>同项目对比 → 自动对齐公共列 + N/O/P 数值列，支持「<strong>高亮差异</strong>」</li>
-                  <li>跨项目对比 → 并排展示各项目表格，可<strong>按项目分别</strong>自定义公共列</li>
-                  <li>公共列自定义：填 <code>A-D,M</code> 之类列范围；或点「仅默认列（QEPM+Vavg）」「全部公共列」</li>
-                </ul>
-              </div>
-
-              <div class="mt-3 guide-block">
-                <div class="guide-block-title">
-                  <span class="material-symbols-outlined text-indigo-600 text-base align-middle mr-1">show_chart</span>
-                  波形分析
-                </div>
-                <ul class="mt-1 space-y-1 text-slate-700 leading-6 list-disc list-inside text-sm">
-                  <li>CSV 原始数据预览下方勾选列可生成折线 / 柱状图；滚轮缩放、拖动平移、双击复位</li>
-                  <li>同项目对比 → 点击 QEPM 单元格自动叠加同名通道功率波形</li>
-                  <li>跨项目对比 → 每个项目<strong>分别点选</strong>一个通道，再点「生成对比曲线」叠加显示；数据缺失时会明确提示</li>
-                </ul>
-              </div>
-
-              <div class="mt-3 guide-block">
-                <div class="guide-block-title">
-                  <span class="material-symbols-outlined text-indigo-600 text-base align-middle mr-1">admin_panel_settings</span>
-                  其它
-                </div>
-                <ul class="mt-1 space-y-1 text-slate-700 leading-6 list-disc list-inside text-sm">
-                  <li>「<strong>历史操作记录</strong>」与当前账号绑定并同步至云端；大体积结果缓存仅保留在本机</li>
-                  <li>右上「<strong>管理员模式</strong>」可上传 / 替换 / 删除 / 重命名项目模板，操作对<strong>所有成员生效</strong></li>
-                </ul>
-              </div>
-
-              <div class="mt-3 flex flex-wrap gap-2">
-                <a href="./sample-data.csv" download class="action-link action-link-sm text-xs">
-                  <span class="material-symbols-outlined text-sm mr-1">download</span>
-                  下载 CSV 示例
-                </a>
-                <a href="#" id="builtinTemplateDownloadLink" class="action-link action-link-secondary action-link-sm text-xs">
-                  <span class="material-symbols-outlined text-sm mr-1">description</span>
-                  下载模板示例
-                </a>
-              </div>
-            </div>
-          </details>
-        </div>
-      </section>
-
-      <!-- 主页功能入口 -->
-      <section id="homeFeatureGrid" class="feature-entry-grid mt-6">
-        <button type="button" class="feature-entry-card feature-entry-violet" data-feature-target="devicePowerDbPage">
-          <span class="feature-entry-icon"><span class="material-symbols-outlined">database</span></span>
-          <span class="feature-entry-content">
-            <strong>器件功耗数据库</strong>
-            <small>按器件分类维护功耗数据，支持 Excel / CSV 预览</small>
-          </span>
-          <span class="material-symbols-outlined feature-entry-arrow">arrow_forward</span>
-        </button>
-        <button type="button" class="feature-entry-card feature-entry-rose" data-feature-target="enduranceEstimatePage">
-          <span class="feature-entry-icon"><span class="material-symbols-outlined">timelapse</span></span>
-          <span class="feature-entry-content">
-            <strong>续航/功耗预估<span class="feature-dev-badge">开发中</span></strong>
-            <small>基于器件功耗数据预估整机续航与功耗</small>
-          </span>
-          <span class="material-symbols-outlined feature-entry-arrow">arrow_forward</span>
-        </button>
-        <button type="button" class="feature-entry-card feature-entry-indigo" data-feature-target="powerBreakdownPage">
-          <span class="feature-entry-icon"><span class="material-symbols-outlined">insights</span></span>
-          <span class="feature-entry-content">
-            <strong>功耗拆解分析</strong>
-            <small>模板管理、拆解数据对比分析与导出，统一入口进入</small>
-          </span>
-          <span class="material-symbols-outlined feature-entry-arrow">arrow_forward</span>
-        </button>
-        <button type="button" class="feature-entry-card feature-entry-slate" data-feature-target="enduranceStatusPage">
-          <span class="feature-entry-icon"><span class="material-symbols-outlined">monitoring</span></span>
-          <span class="feature-entry-content">
-            <strong>续航/功耗现状</strong>
-            <small>按项目统计场景功耗与 DOU，维护 DOU 续航模型并横向对比</small>
-          </span>
-          <span class="material-symbols-outlined feature-entry-arrow">arrow_forward</span>
-        </button>
-      </section>
-
-      <!-- 功耗拆解分析（二级入口聚合页） -->
-      <section id="powerBreakdownPage" class="hidden feature-page">
-        <div class="feature-page-header">
-          <button type="button" class="template-btn template-btn-secondary" data-feature-back>
-            <span class="material-symbols-outlined text-sm">arrow_back</span> 返回主页面
-          </button>
-          <div>
-            <h2>功耗拆解分析</h2>
-            <p>功耗拆解相关能力统一在此进入，选择一个子功能继续操作。</p>
-          </div>
-        </div>
-
-        <div class="panel panel-compact rounded-3xl p-4">
-          <div class="sub-entry-head">
-            <span class="material-symbols-outlined">apps</span>
-            <div>
-              <h3>请选择子功能</h3>
-              <p>按「建模板 → 做对比 → 导结果」的顺序使用。</p>
+          <div class="app-sidebar-group" id="sidebarBreakdownGroup">
+            <button type="button" class="app-sidebar-item app-sidebar-group-head" id="sidebarGroupToggle" aria-expanded="true" aria-controls="sidebarBreakdownSub">
+              <span class="app-sidebar-ico ico-indigo"><span class="material-symbols-outlined">insights</span></span>
+              <span class="app-sidebar-txt">功耗拆解分析</span>
+              <span class="material-symbols-outlined app-sidebar-chev" aria-hidden="true">expand_more</span>
+            </button>
+            <div class="app-sidebar-sub" id="sidebarBreakdownSub">
+              <button type="button" class="app-sidebar-item app-sidebar-sub-item" data-feature-target="projectTemplatePage">
+                <span class="app-sidebar-dot dot-blue" aria-hidden="true"></span>
+                <span class="app-sidebar-txt">项目模板管理</span>
+              </button>
+              <button type="button" class="app-sidebar-item app-sidebar-sub-item" data-feature-target="comparisonAnalysisPage">
+                <span class="app-sidebar-dot dot-emerald" aria-hidden="true"></span>
+                <span class="app-sidebar-txt">拆解数据对比分析</span>
+              </button>
+              <button type="button" class="app-sidebar-item app-sidebar-sub-item" data-feature-target="dataExportPage">
+                <span class="app-sidebar-dot dot-amber" aria-hidden="true"></span>
+                <span class="app-sidebar-txt">拆解数据导出</span>
+              </button>
             </div>
           </div>
-          <div class="sub-entry-list">
-            <button type="button" class="feature-entry-card feature-entry-blue" data-feature-target="projectTemplatePage">
-              <span class="feature-entry-icon"><span class="material-symbols-outlined">folder_managed</span></span>
-              <span class="feature-entry-content">
-                <strong>项目模板管理</strong>
-                <small>管理模板库，或在线编辑采样通道并生成新的 Excel 模板</small>
-              </span>
-              <span class="material-symbols-outlined feature-entry-arrow">arrow_forward</span>
-            </button>
-            <button type="button" class="feature-entry-card feature-entry-emerald" data-feature-target="comparisonAnalysisPage">
-              <span class="feature-entry-icon"><span class="material-symbols-outlined">query_stats</span></span>
-              <span class="feature-entry-content">
-                <strong>拆解数据对比分析</strong>
-                <small>导入 CSV / Excel，生成处理结果并完成多项目对比</small>
-              </span>
-              <span class="material-symbols-outlined feature-entry-arrow">arrow_forward</span>
-            </button>
-            <button type="button" class="feature-entry-card feature-entry-amber" data-feature-target="dataExportPage">
-              <span class="feature-entry-icon"><span class="material-symbols-outlined">file_export</span></span>
-              <span class="feature-entry-content">
-                <strong>拆解数据导出</strong>
-                <small>选择模板，导入数据并按需导出 Excel 或云文档</small>
-              </span>
-              <span class="material-symbols-outlined feature-entry-arrow">arrow_forward</span>
+
+          <button type="button" class="app-sidebar-item" data-feature-target="enduranceStatusPage">
+            <span class="app-sidebar-ico ico-slate"><span class="material-symbols-outlined">monitoring</span></span>
+            <span class="app-sidebar-txt">续航/功耗现状</span>
+          </button>
+          <button type="button" class="app-sidebar-item" data-feature-target="enduranceEstimatePage">
+            <span class="app-sidebar-ico ico-rose"><span class="material-symbols-outlined">timelapse</span></span>
+            <span class="app-sidebar-txt">续航/功耗预估</span>
+            <span class="app-sidebar-devbadge">开发中</span>
+          </button>
+        </nav>
+
+        <div class="app-sidebar-foot">
+          <button type="button" class="app-sidebar-utility" id="sidebarGuideBtn" aria-haspopup="dialog" aria-controls="guideDrawer" aria-expanded="false">
+            <span class="material-symbols-outlined">checklist</span>
+            <span class="app-sidebar-txt">操作指南</span>
+            <span class="app-sidebar-utility-tail">展开</span>
+          </button>
+          <a class="app-sidebar-utility" href="https://bytedance.larkoffice.com/docx/P7xOdBzT6oU0WfxeqM9cXtpfnMh" target="_blank" rel="noopener">
+            <span class="material-symbols-outlined">menu_book</span>
+            <span class="app-sidebar-txt">完整使用手册</span>
+            <span class="app-sidebar-utility-tail">飞书文档 ↗</span>
+          </a>
+          <div class="app-sidebar-user">
+            <span class="app-sidebar-avatar" id="sidebarAvatar" aria-hidden="true">管</span>
+            <div class="app-sidebar-user-meta">
+              <span id="currentUserEmail" class="app-sidebar-user-name"></span>
+              <div id="adminBadge" class="admin-badge hidden">
+                <span class="material-symbols-outlined">shield_person</span>
+                管理员模式
+              </div>
+            </div>
+            <button id="logoutBtn" type="button" class="app-sidebar-logout" title="退出登录" aria-label="退出登录">
+              <span class="material-symbols-outlined">logout</span>
             </button>
           </div>
         </div>
-      </section>
+      </aside>
+      <div class="app-sidebar-backdrop" id="sidebarBackdrop" aria-hidden="true"></div>
+
+      <!-- ===== 右侧内容区 ===== -->
+      <main class="app-main" id="appMain">
+        <div class="app-mobilebar">
+          <button id="sidebarMenuBtn" type="button" class="app-mobilebar-menu" aria-label="打开导航" aria-controls="appSidebar" aria-expanded="false">
+            <span class="material-symbols-outlined">menu</span>
+          </button>
+          <span class="app-mobilebar-title">功耗续航工作台</span>
+        </div>
+        <div class="app-main-inner">
+
 
       <!-- 项目模板管理二级页面 -->
       <section id="projectTemplatePage" class="hidden feature-page">
         <div class="feature-page-header">
-          <button type="button" class="template-btn template-btn-secondary" data-feature-back>
-            <span class="material-symbols-outlined text-sm">arrow_back</span> 返回主页面
-          </button>
           <div>
+            <div class="feature-breadcrumb" aria-label="当前位置"><span>功耗拆解分析</span><span class="feature-breadcrumb-sep" aria-hidden="true">›</span><span class="feature-breadcrumb-current">项目模板管理</span></div>
             <h2>项目模板管理</h2>
             <p>管理已有项目模板，或在下方在线编辑并生成新模板。</p>
           </div>
@@ -773,10 +666,8 @@
       <!-- 拆解数据对比分析二级页面 -->
       <section id="comparisonAnalysisPage" class="hidden feature-page">
         <div class="feature-page-header">
-          <button type="button" class="template-btn template-btn-secondary" data-feature-back>
-            <span class="material-symbols-outlined text-sm">arrow_back</span> 返回主页面
-          </button>
           <div>
+            <div class="feature-breadcrumb" aria-label="当前位置"><span>功耗拆解分析</span><span class="feature-breadcrumb-sep" aria-hidden="true">›</span><span class="feature-breadcrumb-current">拆解数据对比分析</span></div>
             <h2>拆解数据对比分析</h2>
             <p>导入 CSV、生成拆解结果，并完成同项目或跨项目的数据对比。</p>
           </div>
@@ -1082,10 +973,8 @@
       <!-- 拆解数据导出二级页面 -->
       <section id="dataExportPage" class="hidden feature-page">
         <div class="feature-page-header">
-          <button type="button" class="template-btn template-btn-secondary" data-feature-back>
-            <span class="material-symbols-outlined text-sm">arrow_back</span> 返回主页面
-          </button>
           <div>
+            <div class="feature-breadcrumb" aria-label="当前位置"><span>功耗拆解分析</span><span class="feature-breadcrumb-sep" aria-hidden="true">›</span><span class="feature-breadcrumb-current">拆解数据导出</span></div>
             <h2>拆解数据导出</h2>
             <p>按步骤选择模板、导入 CSV 或 Excel，并完成按需导出。</p>
           </div>
@@ -1229,9 +1118,6 @@
       </section>
       <section id="devicePowerDbPage" class="hidden feature-page">
         <div class="feature-page-header">
-          <button type="button" class="template-btn template-btn-secondary" data-feature-back>
-            <span class="material-symbols-outlined text-sm">arrow_back</span> 返回主页面
-          </button>
           <div>
             <h2>器件功耗数据库</h2>
             <p>按器件分类维护功耗数据，管理员可维护分类目录并上传 Excel / CSV 数据。</p>
@@ -1294,9 +1180,6 @@
 
       <section id="enduranceEstimatePage" class="hidden feature-page">
         <div class="feature-page-header">
-          <button type="button" class="template-btn template-btn-secondary" data-feature-back>
-            <span class="material-symbols-outlined text-sm">arrow_back</span> 返回主页面
-          </button>
           <div>
             <h2>续航/功耗预估 <span class="feature-dev-badge">开发中</span></h2>
             <p>基于器件功耗数据库预估整机续航与各场景功耗。</p>
@@ -1313,9 +1196,6 @@
 
       <section id="enduranceStatusPage" class="hidden feature-page">
         <div class="feature-page-header">
-          <button type="button" class="template-btn template-btn-secondary" data-feature-back>
-            <span class="material-symbols-outlined text-sm">arrow_back</span> 返回主页面
-          </button>
           <div>
             <h2>续航/功耗现状</h2>
             <p>按项目统计场景功耗与 DOU，维护电池参数、场景电流台账与 DOU 续航模型，并支持多项目横向对比。</p>
@@ -1323,7 +1203,99 @@
         </div>
         <div id="enduranceStatusRoot"></div>
       </section>
-    </main>
+        </div>
+      </main>
+
+      <!-- ===== 操作指南抽屉（从侧栏底部「操作指南」打开） ===== -->
+      <div class="app-drawer-backdrop" id="guideDrawerBackdrop" aria-hidden="true"></div>
+      <aside id="guideDrawer" class="app-drawer" role="dialog" aria-modal="true" aria-labelledby="guideDrawerTitle" aria-hidden="true">
+        <div class="app-drawer-head">
+          <div class="min-w-0">
+            <p class="app-drawer-eyebrow">GUIDE</p>
+            <h2 id="guideDrawerTitle">操作指南</h2>
+          </div>
+          <a href="https://bytedance.larkoffice.com/docx/P7xOdBzT6oU0WfxeqM9cXtpfnMh" target="_blank" rel="noopener" class="app-drawer-doc-link" title="打开完整使用手册（飞书文档）">
+            <span class="material-symbols-outlined text-sm">menu_book</span>
+            完整使用手册
+          </a>
+          <button id="guideDrawerClose" type="button" class="app-drawer-close" aria-label="关闭操作指南">
+            <span class="material-symbols-outlined">close</span>
+          </button>
+        </div>
+        <div class="app-drawer-body">
+        <div class="mt-3 guide-block">
+          <div class="guide-block-title">
+            <span class="material-symbols-outlined text-indigo-600 text-base align-middle mr-1">bolt</span>
+            基础流程
+          </div>
+          <ol class="mt-1 space-y-1.5 text-slate-700 leading-6 list-decimal list-inside text-sm">
+            <li>右侧「<strong>项目模板管理</strong>」中选择模板；管理员上传后所有成员/设备均可见（模板已服务端共享）</li>
+            <li>下方「<strong>文件导入</strong>」上传 CSV，可一次导入多份；<strong>每份 CSV 可分别选择对应项目</strong></li>
+            <li>点击「<strong>结果导出</strong>」，进度条完成后即可查看结果</li>
+            <li>「<strong>预览结果</strong>」查看 Sheet3，「<strong>下载 XLSX</strong>」保存本地（保留模板格式与其它 Sheet）</li>
+          </ol>
+        </div>
+
+        <div class="mt-3 guide-block">
+          <div class="guide-block-title">
+            <span class="material-symbols-outlined text-indigo-600 text-base align-middle mr-1">preview</span>
+            结果预览
+          </div>
+          <ul class="mt-1 space-y-1 text-slate-700 leading-6 list-disc list-inside text-sm">
+            <li>单项目多份 → 顶部下拉切换；多项目 → 自动按项目<strong>分栏并排</strong></li>
+            <li>数据居中显示 2 位小数，表头列宽可拖动；点击 <strong>QEPM 采样通道</strong> 单元格可看该通道的功率波形</li>
+            <li>「<strong>数据组选择</strong>」面板可自由勾选哪些数据进入预览、加入哪个对比组</li>
+          </ul>
+        </div>
+
+        <div class="mt-3 guide-block">
+          <div class="guide-block-title">
+            <span class="material-symbols-outlined text-indigo-600 text-base align-middle mr-1">compare_arrows</span>
+            结果对比
+          </div>
+          <ul class="mt-1 space-y-1 text-slate-700 leading-6 list-disc list-inside text-sm">
+            <li>右上「<strong>新建对比组</strong>」可建多个方案，同一份数据可加入多个组</li>
+            <li>同项目对比 → 自动对齐公共列 + N/O/P 数值列，支持「<strong>高亮差异</strong>」</li>
+            <li>跨项目对比 → 并排展示各项目表格，可<strong>按项目分别</strong>自定义公共列</li>
+            <li>公共列自定义：填 <code>A-D,M</code> 之类列范围；或点「仅默认列（QEPM+Vavg）」「全部公共列」</li>
+          </ul>
+        </div>
+
+        <div class="mt-3 guide-block">
+          <div class="guide-block-title">
+            <span class="material-symbols-outlined text-indigo-600 text-base align-middle mr-1">show_chart</span>
+            波形分析
+          </div>
+          <ul class="mt-1 space-y-1 text-slate-700 leading-6 list-disc list-inside text-sm">
+            <li>CSV 原始数据预览下方勾选列可生成折线 / 柱状图；滚轮缩放、拖动平移、双击复位</li>
+            <li>同项目对比 → 点击 QEPM 单元格自动叠加同名通道功率波形</li>
+            <li>跨项目对比 → 每个项目<strong>分别点选</strong>一个通道，再点「生成对比曲线」叠加显示；数据缺失时会明确提示</li>
+          </ul>
+        </div>
+
+        <div class="mt-3 guide-block">
+          <div class="guide-block-title">
+            <span class="material-symbols-outlined text-indigo-600 text-base align-middle mr-1">admin_panel_settings</span>
+            其它
+          </div>
+          <ul class="mt-1 space-y-1 text-slate-700 leading-6 list-disc list-inside text-sm">
+            <li>「<strong>历史操作记录</strong>」与当前账号绑定并同步至云端；大体积结果缓存仅保留在本机</li>
+            <li>右上「<strong>管理员模式</strong>」可上传 / 替换 / 删除 / 重命名项目模板，操作对<strong>所有成员生效</strong></li>
+          </ul>
+        </div>
+
+        <div class="mt-3 flex flex-wrap gap-2">
+          <a href="./sample-data.csv" download class="action-link action-link-sm text-xs">
+            <span class="material-symbols-outlined text-sm mr-1">download</span>
+            下载 CSV 示例
+          </a>
+          <a href="#" id="builtinTemplateDownloadLink" class="action-link action-link-secondary action-link-sm text-xs">
+            <span class="material-symbols-outlined text-sm mr-1">description</span>
+            下载模板示例
+          </a>
+        </div>
+        </div>
+      </aside>
     </div>
 
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
@@ -1337,9 +1309,9 @@
     <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.1/dist/chartjs-plugin-zoom.min.js"></script>
     <script src="./config.js?v=2026100124"></script>
     <script src="./supabase-auth.js?v=2026100124"></script>
-    <script src="./app.js?v=20261230d"></script>
+    <script src="./app.js?v=20261230e"></script>
     <script src="./formula.js?v=20261202k"></script>
-    <script src="./endurance.js?v=20261202k"></script>
+    <script src="./endurance.js?v=20261230e"></script>
     <script>
       if ('serviceWorker' in navigator) {
         window.addEventListener('load', () => {

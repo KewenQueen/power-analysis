@@ -4674,11 +4674,28 @@
 })();
 
 /* ================================================================
- * 第六部分：启动引导。点击「续航/功耗现状」入口、页面可见后再首次渲染，
+ * 第六部分：启动引导。左侧栏路由切换到「续航/功耗现状」、页面可见后再首次渲染，
  * 避免在 display:none 容器里初始化 Chart.js 导致尺寸为 0。
+ * - 路由切换（侧栏点击 / hash 直达 / 刷新停留 / 前进后退）由 app.js 派发 featurepagechange；
+ * - 直接刷新落在 #/endurance-status 时，等 appShell 从登录门禁中显示出来再渲染。
  * ================================================================ */
 (function () {
   'use strict';
+
+  function isEndurancePageVisible() {
+    const page = document.getElementById('enduranceStatusPage');
+    const shell = document.getElementById('appShell');
+    return Boolean(page && !page.classList.contains('hidden') && shell && !shell.classList.contains('hidden'));
+  }
+
+  function renderWhenVisible() {
+    if (!isEndurancePageVisible()) return;
+    // 下一帧容器已可见且完成布局，再初始化 Chart.js
+    setTimeout(() => {
+      if (!isEndurancePageVisible()) return;
+      try { window.ES_ENDURANCE_UI.render(); } catch (error) { console.error('续航现状模块渲染失败', error); }
+    }, 60);
+  }
 
   function boot() {
     const root = document.getElementById('enduranceStatusRoot');
@@ -4686,14 +4703,12 @@
     root.dataset.esReady = '1';
     // 预热本地数据（首次访问写入示例项目）
     window.ES_ENDURANCE.store.load();
-    document.querySelectorAll('[data-feature-target="enduranceStatusPage"]').forEach((button) => {
-      button.addEventListener('click', () => {
-        // openFeaturePage 在同一点击事件里执行，下一帧容器已可见
-        setTimeout(() => {
-          try { window.ES_ENDURANCE_UI.render(); } catch (error) { console.error('续航现状模块渲染失败', error); }
-        }, 60);
-      });
+    document.addEventListener('featurepagechange', (event) => {
+      if (event.detail && event.detail.pageId === 'enduranceStatusPage') renderWhenVisible();
     });
+    // 登录门禁解除（游客进入 / 账号登录 / 会话恢复）后，若当前就停在续航页面则补渲染
+    window.addEventListener('power-auth-change', renderWhenVisible);
+    renderWhenVisible();
   }
 
   if (document.readyState === 'loading') {
