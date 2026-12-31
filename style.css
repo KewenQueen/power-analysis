@@ -4487,3 +4487,26 @@ body.is-admin .dpdb-admin-action { display: inline-flex !important; }
   .app-sidebar-dpdb-sub .dpdb-child-btn { padding-top: 7px; padding-bottom: 7px; }
   .app-sidebar-dpdb-sub .dpdb-icon-btn { width: 1.5rem; height: 1.5rem; }
 }
+
+
+/* ============================================================
+   v20261231a — 侧栏分类树操作按钮：默认隐藏，鼠标悬停 / 键盘聚焦时显示
+   ============================================================ */
+@media (hover: hover) and (pointer: fine) {
+  .app-sidebar-dpdb-sub .dpdb-group-head .dpdb-group-tools,
+  .app-sidebar-dpdb-sub .dpdb-child .dpdb-group-tools {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity 0.12s ease;
+  }
+
+  .app-sidebar-dpdb-sub .dpdb-group-head:hover .dpdb-group-tools,
+  .app-sidebar-dpdb-sub .dpdb-group-head:focus-within .dpdb-group-tools,
+  .app-sidebar-dpdb-sub .dpdb-child:hover .dpdb-group-tools,
+  .app-sidebar-dpdb-sub .dpdb-child:focus-within .dpdb-group-tools {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+  }
+}
