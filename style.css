@@ -4510,3 +4510,20 @@ body.is-admin .dpdb-admin-action { display: inline-flex !important; }
     pointer-events: auto;
   }
 }
+
+/* v20261231b — 侧栏顶部「+ 一级分类」主按钮同样默认隐藏，悬停 / 聚焦分类区时显示 */
+@media (hover: hover) and (pointer: fine) {
+  .app-sidebar-dpdb-sub .dpdb-side-head .dpdb-mini-btn {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity 0.12s ease;
+  }
+
+  .app-sidebar-dpdb-sub:hover .dpdb-side-head .dpdb-mini-btn,
+  .app-sidebar-dpdb-sub:focus-within .dpdb-side-head .dpdb-mini-btn {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+  }
+}
