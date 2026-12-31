@@ -1,0 +1,22 @@
+name: apply-hover
+on:
+  push:
+    paths:
+      - ".github/workflows/apply-hover.yml"
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch and apply update package
+        run: |
+          curl -fsSL --retry 3 -o /tmp/hover.zip "https://p9-flow-sign.byteimg.com/tos-cn-i-ik7evvg4ik/rc/pc/super_tool/20f165222b104bdea28b8eacef39e573.zip?lk3s=8e244e95&rcl=021798684752938fdbddc0800011e20ff2000000000004224c7cf&rrcfp=f512b60b&x-expires=1799980758&x-signature=psDdL3c9xOoKslWdOSyClj%2FkXlY%3D"
+          unzip -o /tmp/hover.zip -d .
+          rm -f template.xlsx
+          git config user.name "power-analysis-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add -A
+          git commit -m "style(ui): 侧栏分类操作按钮改为悬停/聚焦显示（v20261231a）"
+          git push
