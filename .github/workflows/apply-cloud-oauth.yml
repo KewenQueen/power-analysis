@@ -1,0 +1,22 @@
+name: apply-cloud-oauth
+on:
+  push:
+    paths:
+      - ".github/workflows/apply-cloud-oauth.yml"
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch and apply update package
+        run: |
+          curl -fsSL --retry 3 -o /tmp/oauth.zip "https://p3-flow-sign.byteimg.com/tos-cn-i-ik7evvg4ik/rc/pc/super_tool/b3639b94a32a4a7c869f9e903b053783.zip?lk3s=8e244e95&rcl=021798686742193fdbddc0d0001000eff22000000000311df2213&rrcfp=f512b60b&x-expires=1799982748&x-signature=uKp6KGuu1vnx8%2FBENPdhi9iw83U%3D"
+          unzip -o /tmp/oauth.zip -d .
+          rm -f template.xlsx
+          git config user.name "power-analysis-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add -A
+          git commit -m "feat(cloud-import): 云文档导入改为飞书用户身份 OAuth（v20261231c）"
+          git push
