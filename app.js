@@ -908,6 +908,8 @@ function clearTransientCaches() {
       'power_analysis_db_group_collapsed_v1',
       'device_power_db_collapsed_v1',
       'power_analysis_last_dpdb_category_v1',
+      // 云文档导入（v20261231c）：飞书用户授权令牌（access_token / refresh_token），清理缓存不能把登录态清掉
+      'power_analysis_feishu_oauth_v1',
     ]);
     const keepValues = {};
     keepKeys.forEach((key) => {
@@ -938,8 +940,11 @@ function clearTransientCaches() {
     removeKeys.forEach((key) => localStorage.removeItem(key));
     Object.keys(keepValues).forEach((key) => localStorage.setItem(key, keepValues[key]));
     const standaloneAdminSession = sessionStorage.getItem('power_analysis_standalone_admin');
+    // 飞书授权跳转期间（回调页刚加载）必须保留 OAuth state，否则回调校验会失败
+    const feishuOAuthPending = sessionStorage.getItem('power_analysis_feishu_oauth_pending_v1');
     sessionStorage.clear();
     if (standaloneAdminSession) sessionStorage.setItem('power_analysis_standalone_admin', standaloneAdminSession);
+    if (feishuOAuthPending) sessionStorage.setItem('power_analysis_feishu_oauth_pending_v1', feishuOAuthPending);
     // 保留 IndexedDB 模板库 qepm_template_store 与历史缓存 qepm_history_store：
     // 模板与历史结果都需要跨刷新保留，避免模板丢失或历史回溯能力失效。
     if (typeof window !== 'undefined' && window.__QEP_APP_READY__ && typeof resetWorkspaceState === 'function') {
@@ -8690,10 +8695,25 @@ function bindEvents() {
     }
 
     // ================================================================
-    // 采样通道梳理 —— 云文档导入
+    // 采样通道梳理 —— 云文档导入（飞书用户身份 OAuth 授权 + Supabase 代理取数）
     // ================================================================
-    // 云文档在线取数已下线，统一引导用户下载后走本地文档导入；该提示两个区块共用。
-    const CLOUD_DOC_UNSUPPORTED_MESSAGE = '暂不支持云文档链接，请下载到本地后用本地文档的形式上传';
+    // 浏览器只负责跳转飞书授权页、保存 user_access_token / refresh_token 并复用本地导入的解析逻辑；
+    // App Secret、授权码换令牌、令牌刷新都在 Supabase Edge Function feishu-sheet-proxy 内完成。
+    // 读取数据使用「用户身份」的 user_access_token：当前飞书账号有权限的电子表格都能读，
+    // 不需要再把应用机器人加为文档协作者，也不需要修改文档共享范围。
+    const CLOUD_IMPORT_TIMEOUT_MS = 30000;
+    const FEISHU_AUTH_STORAGE_KEY = 'power_analysis_feishu_oauth_v1';
+    const FEISHU_OAUTH_PENDING_KEY = 'power_analysis_feishu_oauth_pending_v1';
+    const FEISHU_TOKEN_REFRESH_MARGIN_MS = 60000;
+    const CLOUD_IMPORT_DEFAULT_LABEL = '导入';
+    const cloudImportState = {
+      docToken: '',
+      sheetId: '',
+      sheets: [],
+      busy: false,
+      importLabel: CLOUD_IMPORT_DEFAULT_LABEL,
+      oauth: { loaded: false, status: 'checking', enabled: false, appId: '', authorizeUrl: '', redirectUri: '', scope: '', error: '' },
+    };
 
     function setCloudImportStatus(text, tone, hint) {
       const statusEl = document.getElementById('samplingChannelCloudStatus');
@@ -8704,11 +8724,664 @@ function bindEvents() {
       else statusEl.removeAttribute('title');
     }
 
-    // 云文档在线取数已下线：点「导入」/回车统一提示改用本地文档，不再请求代理
-    function importSamplingChannelCloudDoc() {
-      setCloudImportStatus(CLOUD_DOC_UNSUPPORTED_MESSAGE, 'error');
+    function setCloudImportButtonLabel(text) {
+      cloudImportState.importLabel = text || CLOUD_IMPORT_DEFAULT_LABEL;
+      if (!cloudImportState.busy) {
+        const label = document.querySelector('#samplingChannelCloudImportBtn .sc-cloud-import-label');
+        if (label) label.textContent = cloudImportState.importLabel;
+      }
+    }
+
+    function setCloudImportBusy(busy, busyLabel) {
+      cloudImportState.busy = !!busy;
+      const button = document.getElementById('samplingChannelCloudImportBtn');
+      if (button) {
+        button.disabled = !!busy;
+        button.classList.toggle('is-busy', !!busy);
+        const label = button.querySelector('.sc-cloud-import-label');
+        if (label) label.textContent = busy ? (busyLabel || '读取中…') : cloudImportState.importLabel;
+      }
+      updateCloudAuthUi();
+    }
+
+    function getCloudProxyEndpoint() {
+      const cfg = window.POWER_ANALYSIS_CONFIG || {};
+      if (cfg.feishuSheetProxyEndpoint) return String(cfg.feishuSheetProxyEndpoint).trim();
+      if (cfg.supabaseUrl) return String(cfg.supabaseUrl).replace(/\/+$/, '') + '/functions/v1/feishu-sheet-proxy';
+      return '';
+    }
+
+    function cloudProxyHeaders(includeJson) {
+      const cfg = window.POWER_ANALYSIS_CONFIG || {};
+      const headers = {};
+      if (includeJson) headers['content-type'] = 'application/json';
+      if (cfg.feishuSheetProxyToken) headers['x-proxy-token'] = String(cfg.feishuSheetProxyToken);
+      return headers;
+    }
+
+    // 读取代理健康检查信息（含 oauth 配置：appId / authorizeUrl / redirectUri / scope）
+    async function fetchCloudProxyConfig() {
+      const endpoint = getCloudProxyEndpoint();
+      if (!endpoint) throw Object.assign(new Error('未配置云文档代理地址'), { code: 'PROXY_NOT_CONFIGURED' });
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
+      let response;
+      try {
+        response = await fetch(endpoint, {
+          method: 'GET',
+          headers: cloudProxyHeaders(false),
+          cache: 'no-store',
+          signal: controller ? controller.signal : undefined,
+        });
+      } catch (error) {
+        const isAbort = error && error.name === 'AbortError';
+        throw Object.assign(
+          new Error(isAbort ? '云文档服务响应超时，请稍后重试' : '无法连接云文档服务（网络异常或请求被拦截）'),
+          { code: 'NETWORK' }
+        );
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+      const text = await response.text().catch(() => '');
+      let data = null;
+      if (text) {
+        try { data = JSON.parse(text); } catch { data = null; }
+      }
+      if (!response.ok || !data || data.ok !== true) {
+        throw Object.assign(
+          new Error((data && (data.message || data.error)) || ('云文档服务返回 HTTP ' + response.status)),
+          { code: (data && data.code) || ('HTTP_' + response.status), hint: (data && data.hint) || '', status: response.status }
+        );
+      }
+      return data;
+    }
+
+    async function postCloudProxy(payload) {
+      const endpoint = getCloudProxyEndpoint();
+      if (!endpoint) throw Object.assign(new Error('未配置云文档代理地址'), { code: 'PROXY_NOT_CONFIGURED' });
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), CLOUD_IMPORT_TIMEOUT_MS) : null;
+      let response;
+      try {
+        response = await fetch(endpoint, {
+          method: 'POST',
+          headers: cloudProxyHeaders(true),
+          body: JSON.stringify(payload),
+          signal: controller ? controller.signal : undefined,
+        });
+      } catch (error) {
+        const isAbort = error && error.name === 'AbortError';
+        throw Object.assign(
+          new Error(isAbort ? '云文档服务响应超时，请稍后重试' : '无法连接云文档服务（网络异常或请求被拦截）'),
+          { code: 'NETWORK' }
+        );
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+      const text = await response.text().catch(() => '');
+      let data = null;
+      if (text) {
+        try { data = JSON.parse(text); } catch { data = null; }
+      }
+      if (!response.ok || !data || data.ok !== true) {
+        const message = (data && (data.message || data.error)) || ('云文档服务返回 HTTP ' + response.status);
+        throw Object.assign(new Error(message), {
+          code: (data && data.code) || ('HTTP_' + response.status),
+          hint: (data && data.hint) || '',
+          status: response.status,
+        });
+      }
+      return data;
+    }
+
+    function describeCloudImportError(error) {
+      const code = error && error.code;
+      switch (code) {
+        case 'EMPTY':
+          return '请先粘贴飞书电子表格链接';
+        case 'WIKI':
+          return '知识库链接无法直接取数，请在飞书中「在电子表格中打开」后复制 /sheets/ 链接';
+        case 'BITABLE':
+          return '多维表格暂不支持导入，请使用电子表格链接（…/sheets/xxxx）';
+        case 'INVALID':
+        case 'INVALID_URL':
+          return '链接格式无法识别，请粘贴电子表格链接（…/sheets/xxxx）';
+        case 'PROXY_NOT_CONFIGURED':
+          return '云文档服务尚未配置飞书应用凭证';
+        case 'PROXY_TOKEN_INVALID':
+          return '云文档服务校验失败（访问口令不匹配）';
+        case 'OAUTH_NOT_CONFIGURED':
+          return '云文档服务尚未开启飞书授权，请管理员完成开放平台与 Supabase 配置';
+        case 'OAUTH_REDIRECT_MISMATCH':
+          return '授权回调地址与服务端配置不一致，请刷新页面后重新授权';
+        case 'FEISHU_AUTH_REQUIRED':
+          return '飞书授权已失效，请点击「授权飞书账号」重新授权';
+        case 'FEISHU_TOKEN_INVALID':
+          return '飞书授权已失效，请重新授权';
+        case 'FEISHU_SCOPE_FORBIDDEN':
+          return '飞书授权缺少「查看电子表格」权限，请重新授权；若仍失败需管理员开通 sheets:spreadsheet:readonly 并发布应用';
+        case 'FEISHU_FORBIDDEN':
+          return '当前飞书账号无权访问该表格，请确认你本人能在飞书中打开它，或重新授权';
+        case 'FEISHU_NOT_FOUND':
+          return '未找到该文档或工作表，请确认链接与所选工作表';
+        case 'FEISHU_APP_UNAVAILABLE':
+          return '当前飞书账号没有该应用的使用权限，请联系应用管理员';
+        case 'FEISHU_CREDENTIAL_INVALID':
+          return '飞书应用凭证无效，请联系管理员检查 FEISHU_APP_ID / FEISHU_APP_SECRET';
+        case 'FEISHU_NETWORK':
+        case 'OAUTH_NETWORK':
+          return '无法连接飞书服务，请稍后重试';
+        case 'EMPTY_SHEET':
+          return '该工作表中没有可读取的数据';
+        case 'EMPTY_SPREADSHEET':
+          return '该表格中没有可读取的工作表';
+        case 'NO_HEADER':
+          return '未识别到采样通道表头，可切换下方工作表重试';
+        case 'NO_ROWS':
+          return '识别到表头但未解析到有效通道数据';
+        default:
+          return (error && error.message) ? error.message : '云文档导入失败';
+      }
+    }
+
+    // 已有明确用户文案的错误属于预期业务状态（链接不合法、未授权、无权限、空表等），
+    // 由界面状态提示用户处理，不写入 console.error 以免干扰问题排查。
+    function isExpectedCloudImportError(error) {
+      const code = error && error.code;
+      return Boolean(code) && [
+        'EMPTY', 'WIKI', 'BITABLE', 'INVALID', 'INVALID_URL',
+        'PROXY_NOT_CONFIGURED', 'PROXY_TOKEN_INVALID', 'OAUTH_NOT_CONFIGURED', 'OAUTH_REDIRECT_MISMATCH',
+        'FEISHU_AUTH_REQUIRED', 'FEISHU_TOKEN_INVALID', 'FEISHU_SCOPE_FORBIDDEN', 'FEISHU_FORBIDDEN',
+        'FEISHU_NOT_FOUND', 'FEISHU_APP_UNAVAILABLE', 'FEISHU_CREDENTIAL_INVALID', 'FEISHU_NETWORK', 'OAUTH_NETWORK',
+        'EMPTY_SHEET', 'EMPTY_SPREADSHEET', 'NO_HEADER', 'NO_ROWS'
+      ].indexOf(code) !== -1;
+    }
+
+    // Accepts a full Feishu/Lark sheet URL or a bare spreadsheet token.
+    // Returns { token, sheetId } or { error } describing why it could not parse.
+    function parseCloudDocLink(rawValue) {
+      const raw = String(rawValue == null ? '' : rawValue).trim();
+      if (!raw) return { error: 'EMPTY' };
+      if (/^[A-Za-z0-9]{16,}$/.test(raw)) return { token: raw, sheetId: '' };
+      let url;
+      try {
+        url = new URL(/^https?:\/\//i.test(raw) ? raw : 'https://' + raw);
+      } catch (error) {
+        return { error: 'INVALID' };
+      }
+      const path = url.pathname || '';
+      if (/\/wiki\//.test(path)) return { error: 'WIKI' };
+      if (/\/(?:base|bitable)\//.test(path)) return { error: 'BITABLE' };
+      const match = path.match(/\/(?:sheets|spreadsheets)\/([A-Za-z0-9]{10,})/);
+      if (!match) return { error: 'INVALID' };
+      const sheetId = url.searchParams.get('sheet') || url.searchParams.get('sheetId') || '';
+      return { token: match[1], sheetId };
+    }
+
+    // ---------- 飞书用户授权（OAuth）本地状态 ----------
+    function readFeishuAuth() {
+      try {
+        const raw = localStorage.getItem(FEISHU_AUTH_STORAGE_KEY);
+        if (!raw) return null;
+        const data = JSON.parse(raw);
+        if (!data || typeof data !== 'object' || !data.accessToken) return null;
+        return data;
+      } catch (error) {
+        return null;
+      }
+    }
+
+    function writeFeishuAuth(auth) {
+      try { localStorage.setItem(FEISHU_AUTH_STORAGE_KEY, JSON.stringify(auth)); } catch (error) { /* ignore */ }
+    }
+
+    function clearFeishuAuth() {
+      try { localStorage.removeItem(FEISHU_AUTH_STORAGE_KEY); } catch (error) { /* ignore */ }
+    }
+
+    function isAccessTokenFresh(auth) {
+      return !!(auth && auth.accessToken && Number(auth.accessExpiresAt || 0) - Date.now() > FEISHU_TOKEN_REFRESH_MARGIN_MS);
+    }
+
+    function isRefreshTokenFresh(auth) {
+      return !!(auth && auth.refreshToken && (!auth.refreshExpiresAt || Number(auth.refreshExpiresAt) - Date.now() > FEISHU_TOKEN_REFRESH_MARGIN_MS));
+    }
+
+    function hasUsableFeishuAuth(auth) {
+      return isAccessTokenFresh(auth) || isRefreshTokenFresh(auth);
+    }
+
+    function buildFeishuAuthFromTokens(data, user) {
+      const raw = data || {};
+      const now = Date.now();
+      const expiresIn = Number(raw.expiresIn) || 7200;
+      const refreshTokenExpiresIn = Number(raw.refreshTokenExpiresIn) || 0;
+      const refreshToken = String(raw.refreshToken || '');
+      const refreshExpiresAt = Number(raw.refreshExpiresAt) || (refreshToken && refreshTokenExpiresIn ? now + refreshTokenExpiresIn * 1000 : 0);
+      return {
+        accessToken: String(raw.accessToken || ''),
+        refreshToken: refreshToken,
+        accessExpiresAt: Number(raw.expiresAt) || now + expiresIn * 1000,
+        refreshExpiresAt: refreshExpiresAt,
+        scope: String(raw.scope || ''),
+        user: user || null,
+        updatedAt: now,
+      };
+    }
+
+    function readOAuthPending() {
+      try {
+        const raw = sessionStorage.getItem(FEISHU_OAUTH_PENDING_KEY);
+        if (!raw) return null;
+        const data = JSON.parse(raw);
+        return data && typeof data === 'object' ? data : null;
+      } catch (error) {
+        return null;
+      }
+    }
+
+    async function loadFeishuOAuthConfig(force) {
+      if (!force && cloudImportState.oauth.loaded) return cloudImportState.oauth;
+      cloudImportState.oauth = { loaded: false, status: 'checking', enabled: false, appId: '', authorizeUrl: '', redirectUri: '', scope: '', error: '' };
+      updateCloudAuthUi();
+      try {
+        const data = await fetchCloudProxyConfig();
+        const oauth = (data && data.oauth) || {};
+        cloudImportState.oauth = {
+          loaded: true,
+          status: 'ok',
+          enabled: !!oauth.enabled,
+          appId: String(oauth.appId || ''),
+          authorizeUrl: String(oauth.authorizeUrl || 'https://accounts.feishu.cn/open-apis/authen/v1/authorize'),
+          redirectUri: String(oauth.redirectUri || ''),
+          scope: String(oauth.scope || ''),
+          error: '',
+        };
+      } catch (error) {
+        console.warn('load feishu oauth config failed', error);
+        cloudImportState.oauth = {
+          loaded: true,
+          status: 'error',
+          enabled: false,
+          appId: '',
+          authorizeUrl: '',
+          redirectUri: '',
+          scope: '',
+          error: describeCloudImportError(error),
+        };
+      }
+      updateCloudAuthUi();
+      return cloudImportState.oauth;
+    }
+
+    function updateCloudAuthUi() {
+      const wrap = document.getElementById('samplingChannelCloudAuth');
+      const statusEl = document.getElementById('samplingChannelCloudAuthStatus');
+      const authBtn = document.getElementById('samplingChannelCloudAuthBtn');
+      const signoutBtn = document.getElementById('samplingChannelCloudSignoutBtn');
+      if (!wrap || !statusEl || !authBtn) return;
+      const oauth = cloudImportState.oauth || {};
+      const auth = readFeishuAuth();
+      let state = 'none';
+      let text = '未授权飞书账号';
+      let authLabel = '授权飞书账号';
+      let hint = '';
+      if (!oauth.loaded || oauth.status === 'checking') {
+        state = 'checking';
+        text = '正在检查飞书授权…';
+      } else if (oauth.status === 'error') {
+        state = 'error';
+        text = '云文档服务暂不可用';
+        hint = oauth.error || '无法连接云文档服务，可点击重试';
+      } else if (!oauth.enabled) {
+        state = 'error';
+        text = '云文档服务尚未开启飞书授权';
+        hint = '需在 Supabase 为 feishu-sheet-proxy 配置 FEISHU_OAUTH_REDIRECT_URI 并重新部署';
+      } else if (auth && hasUsableFeishuAuth(auth)) {
+        state = 'authorized';
+        const name = (auth.user && (auth.user.name || auth.user.enName)) || '';
+        text = name ? ('已授权：' + name) : '已授权飞书账号';
+        authLabel = '重新授权';
+        hint = '当前以你的飞书账号身份读取电子表格；令牌约 2 小时有效，会自动续期';
+      } else if (auth) {
+        state = 'expired';
+        text = '授权已过期，请重新授权';
+        authLabel = '重新授权';
+        hint = '飞书登录态约 2 小时有效、离线刷新凭证最长 7 天，过期后需重新授权';
+      } else {
+        hint = '首次导入需跳转飞书授权页；授权后可直接读取你有权限的电子表格，无需修改文档共享设置';
+      }
+      wrap.dataset.state = state;
+      statusEl.textContent = text;
+      if (hint) statusEl.title = hint; else statusEl.removeAttribute('title');
+      authBtn.textContent = authLabel;
+      authBtn.disabled = !!cloudImportState.busy || (oauth.loaded && oauth.status === 'ok' && !oauth.enabled);
+      if (signoutBtn) {
+        signoutBtn.classList.toggle('hidden', !auth);
+        signoutBtn.disabled = !!cloudImportState.busy;
+      }
+    }
+
+    function makeOAuthState() {
+      try {
+        const bytes = new Uint8Array(16);
+        crypto.getRandomValues(bytes);
+        return Array.prototype.map.call(bytes, (byte) => ('0' + byte.toString(16)).slice(-2)).join('');
+      } catch (error) {
+        return 'st' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+      }
+    }
+
+    async function startFeishuOAuth(pendingUrl) {
+      if (cloudImportState.busy) return;
+      setCloudImportStatus('正在前往飞书授权页…', 'loading');
+      let oauth;
+      try {
+        oauth = await loadFeishuOAuthConfig(true);
+      } catch (error) {
+        oauth = cloudImportState.oauth;
+      }
+      if (!oauth || !oauth.enabled) {
+        const isNetwork = oauth && oauth.status === 'error';
+        setCloudImportStatus(
+          isNetwork ? ('无法连接云文档服务：' + (oauth.error || '网络异常')) : '云文档服务尚未开启飞书授权，需管理员先完成开放平台与 Supabase 配置',
+          'error',
+          isNetwork ? '' : '需配置 FEISHU_OAUTH_REDIRECT_URI 并重新部署 feishu-sheet-proxy'
+        );
+        updateCloudAuthUi();
+        return;
+      }
+      const state = makeOAuthState();
+      const pending = {
+        state: state,
+        url: String(pendingUrl || '').trim(),
+        redirectUri: oauth.redirectUri,
+        returnHash: (location.hash && location.hash.indexOf('#/') === 0) ? location.hash : '#/breakdown-template',
+        createdAt: Date.now(),
+      };
+      try { sessionStorage.setItem(FEISHU_OAUTH_PENDING_KEY, JSON.stringify(pending)); } catch (error) { /* ignore */ }
+      try {
+        const authorize = new URL(oauth.authorizeUrl || 'https://accounts.feishu.cn/open-apis/authen/v1/authorize');
+        authorize.searchParams.set('client_id', oauth.appId);
+        authorize.searchParams.set('redirect_uri', oauth.redirectUri);
+        authorize.searchParams.set('state', state);
+        if (oauth.scope) authorize.searchParams.set('scope', oauth.scope);
+        location.assign(authorize.toString());
+      } catch (error) {
+        console.error(error);
+        try { sessionStorage.removeItem(FEISHU_OAUTH_PENDING_KEY); } catch (e) { /* ignore */ }
+        setCloudImportStatus('无法发起飞书授权：' + (error.message || '未知错误'), 'error');
+        updateCloudAuthUi();
+      }
+    }
+
+    async function handleFeishuOAuthCallback() {
+      const params = new URLSearchParams(location.search || '');
+      if (!params.has('code') && !params.has('error')) return;
+      const code = params.get('code') || '';
+      const errorParam = params.get('error') || '';
+      const state = params.get('state') || '';
+      const pending = readOAuthPending();
+      try { sessionStorage.removeItem(FEISHU_OAUTH_PENDING_KEY); } catch (error) { /* ignore */ }
+      // 清掉地址栏里的 code / state，并回到发起授权前的功能页（#/breakdown-template）
+      history.replaceState(null, '', location.pathname + (location.hash || ''));
+      if (pending && pending.returnHash && location.hash !== pending.returnHash) location.hash = pending.returnHash;
+      if (!pending || !state || state !== pending.state) {
+        setCloudImportStatus('飞书授权回调校验失败，请重新点击「授权飞书账号」', 'error');
+        updateCloudAuthUi();
+        return;
+      }
+      if (errorParam) {
+        setCloudImportStatus(errorParam === 'access_denied' ? '已取消飞书授权，未授予任何权限' : ('飞书授权失败：' + errorParam), 'error');
+        updateCloudAuthUi();
+        return;
+      }
+      if (!code) {
+        setCloudImportStatus('飞书授权回调缺少授权码，请重新授权', 'error');
+        updateCloudAuthUi();
+        return;
+      }
+      setCloudImportStatus('正在完成飞书授权…', 'loading');
+      try {
+        const data = await postCloudProxy({ action: 'exchange', code: code, redirectUri: pending.redirectUri || '' });
+        const auth = buildFeishuAuthFromTokens(data.tokens, data.user || null);
+        if (!auth.accessToken) throw Object.assign(new Error('飞书授权未返回访问令牌'), { code: 'OAUTH_TOKEN_FAILED' });
+        writeFeishuAuth(auth);
+        updateCloudAuthUi();
+        const who = auth.user && (auth.user.name || auth.user.enName);
+        setCloudImportStatus('飞书授权成功' + (who ? '：' + who : '') + (pending.url ? '，正在继续导入…' : ''), 'success');
+        if (pending.url) {
+          const input = document.getElementById('samplingChannelCloudUrl');
+          if (input) input.value = pending.url;
+          await beginCloudImport(pending.url);
+        }
+      } catch (error) {
+        console.error(error);
+        setCloudImportStatus('飞书授权失败：' + describeCloudImportError(error), 'error', error && error.hint);
+        updateCloudAuthUi();
+      }
+    }
+
+    function handleCloudAuthButton() {
+      if (cloudImportState.busy) return;
       const input = document.getElementById('samplingChannelCloudUrl');
-      if (input && !input.value.trim()) input.focus();
+      const url = input ? String(input.value || '').trim() : '';
+      const auth = readFeishuAuth();
+      // 重新授权：先清掉旧令牌，再走授权页；输入框里有链接时授权成功后自动继续导入
+      if (auth) {
+        clearFeishuAuth();
+        updateCloudAuthUi();
+      }
+      startFeishuOAuth(url);
+    }
+
+    function signOutFeishu() {
+      if (cloudImportState.busy) return;
+      clearFeishuAuth();
+      resetCloudSheetPicker();
+      setCloudImportStatus('已退出飞书授权，本地保存的令牌已清除', '');
+      updateCloudAuthUi();
+    }
+
+    // ---------- 用 user_access_token 调代理（含自动刷新） ----------
+    async function refreshFeishuAuth(auth) {
+      if (!auth || !auth.refreshToken) {
+        clearFeishuAuth();
+        updateCloudAuthUi();
+        throw Object.assign(new Error('飞书授权已过期，请重新授权'), { code: 'FEISHU_AUTH_REQUIRED', hint: '请点击「授权飞书账号」重新完成授权。' });
+      }
+      let data;
+      try {
+        data = await postCloudProxy({ action: 'refresh', refreshToken: auth.refreshToken });
+      } catch (error) {
+        if (error && (error.code === 'FEISHU_AUTH_REQUIRED' || error.code === 'FEISHU_TOKEN_INVALID')) {
+          clearFeishuAuth();
+          updateCloudAuthUi();
+        }
+        throw error;
+      }
+      const next = buildFeishuAuthFromTokens(data.tokens, auth.user || null);
+      if (!next.accessToken) throw Object.assign(new Error('刷新飞书授权失败：未返回访问令牌'), { code: 'OAUTH_TOKEN_FAILED' });
+      writeFeishuAuth(next);
+      updateCloudAuthUi();
+      return next;
+    }
+
+    async function callFeishuWithAuth(payload) {
+      let auth = readFeishuAuth();
+      if (!auth || !hasUsableFeishuAuth(auth)) {
+        if (auth) clearFeishuAuth();
+        updateCloudAuthUi();
+        throw Object.assign(new Error('飞书账号尚未授权或授权已过期，请重新授权'), { code: 'FEISHU_AUTH_REQUIRED', hint: '请点击「授权飞书账号」重新完成授权。' });
+      }
+      if (!isAccessTokenFresh(auth)) auth = await refreshFeishuAuth(auth);
+      let data;
+      try {
+        data = await postCloudProxy(Object.assign({}, payload, {
+          accessToken: auth.accessToken,
+          refreshToken: auth.refreshToken || '',
+        }));
+      } catch (error) {
+        if (error && error.code === 'FEISHU_AUTH_REQUIRED') {
+          clearFeishuAuth();
+          updateCloudAuthUi();
+        }
+        throw error;
+      }
+      // 服务端发现 access_token 失效时会自动刷新一次，并在响应里返回轮换后的 tokens
+      if (data && data.tokens) {
+        const next = buildFeishuAuthFromTokens(data.tokens, auth.user || null);
+        if (next.accessToken) {
+          writeFeishuAuth(next);
+          updateCloudAuthUi();
+        }
+      }
+      return data;
+    }
+
+    // ---------- 选表 + 读取 + 覆盖/追加 ----------
+    function renderCloudSheetPicker(sheets, selectedSheetId) {
+      const wrap = document.getElementById('samplingChannelCloudSheetPicker');
+      const select = document.getElementById('samplingChannelCloudSheetSelect');
+      if (!wrap || !select) return;
+      const visible = (Array.isArray(sheets) ? sheets : []).filter((sheet) => sheet && !sheet.hidden && sheet.sheetId);
+      if (visible.length <= 1) {
+        wrap.classList.add('hidden');
+        select.innerHTML = '';
+        return;
+      }
+      select.innerHTML = visible.map((sheet) => {
+        const label = String(sheet.title || sheet.sheetId)
+          + (sheet.rowCount ? '（' + sheet.rowCount + ' 行' + (sheet.columnCount ? ' × ' + sheet.columnCount + ' 列' : '') + '）' : '');
+        return '<option value="' + escapeHtml(sheet.sheetId) + '" title="' + escapeHtml(label) + '">' + escapeHtml(label) + '</option>';
+      }).join('');
+      const target = visible.find((sheet) => sheet.sheetId === selectedSheetId);
+      select.value = (target || visible[0]).sheetId;
+      wrap.classList.remove('hidden');
+    }
+
+    function resetCloudSheetPicker() {
+      cloudImportState.docToken = '';
+      cloudImportState.sheetId = '';
+      cloudImportState.sheets = [];
+      const wrap = document.getElementById('samplingChannelCloudSheetPicker');
+      const select = document.getElementById('samplingChannelCloudSheetSelect');
+      if (wrap) wrap.classList.add('hidden');
+      if (select) select.innerHTML = '';
+      setCloudImportButtonLabel(CLOUD_IMPORT_DEFAULT_LABEL);
+    }
+
+    function handleCloudImportFailure(error) {
+      const code = error && error.code;
+      if (code === 'FEISHU_AUTH_REQUIRED' || code === 'FEISHU_TOKEN_INVALID') {
+        clearFeishuAuth();
+        resetCloudSheetPicker();
+        updateCloudAuthUi();
+      }
+      setCloudImportStatus('导入失败：' + describeCloudImportError(error), 'error', error && error.hint);
+    }
+
+    async function readCloudSheet(docToken, sheetId, sheetTitle) {
+      if (cloudImportState.busy) return;
+      setCloudImportBusy(true, '读取中…');
+      setCloudImportStatus('正在读取工作表「' + (sheetTitle || sheetId) + '」…', 'loading');
+      try {
+        const data = await callFeishuWithAuth({ action: 'read', spreadsheetToken: docToken, sheetId: sheetId });
+        const values = Array.isArray(data.values) ? data.values : [];
+        const sheetMeta = data.sheet || {};
+        cloudImportState.sheetId = sheetMeta.sheetId || sheetId;
+        if (Array.isArray(data.sheets) && data.sheets.length) {
+          cloudImportState.sheets = data.sheets;
+          renderCloudSheetPicker(data.sheets, cloudImportState.sheetId);
+        }
+        if (!values.length) throw Object.assign(new Error('empty'), { code: 'EMPTY_SHEET' });
+        const header = detectChannelHeaderRow(values);
+        if (!header) throw Object.assign(new Error('no header'), { code: 'NO_HEADER' });
+        const parsedRows = buildChannelRowsFromMatrix(values, header.rowIndex, header.map);
+        if (!parsedRows.length) throw Object.assign(new Error('no rows'), { code: 'NO_ROWS' });
+        const title = sheetMeta.title || sheetTitle || '云文档';
+        const mode = applyParsedChannelRows(parsedRows, { sourceLabel: title });
+        setCloudImportButtonLabel(CLOUD_IMPORT_DEFAULT_LABEL);
+        setCloudImportStatus(
+          '已从「' + title + '」导入 ' + parsedRows.length + ' 条通道' + (mode === 'append' ? '（追加）' : ''),
+          'success'
+        );
+      } catch (error) {
+        if (!isExpectedCloudImportError(error)) console.error(error);
+        handleCloudImportFailure(error);
+      } finally {
+        setCloudImportBusy(false);
+      }
+    }
+
+    async function beginCloudImport(linkOverride) {
+      if (cloudImportState.busy) return;
+      let oauth = cloudImportState.oauth || {};
+      if (!oauth.loaded || oauth.status === 'error') oauth = await loadFeishuOAuthConfig(true);
+      if (!oauth.enabled) {
+        const isNetwork = oauth.status === 'error';
+        setCloudImportStatus(
+          isNetwork ? ('无法连接云文档服务：' + (oauth.error || '网络异常')) : '云文档服务尚未开启飞书授权，需管理员先完成开放平台与 Supabase 配置',
+          'error',
+          isNetwork ? '' : '需配置 FEISHU_OAUTH_REDIRECT_URI 并重新部署 feishu-sheet-proxy'
+        );
+        updateCloudAuthUi();
+        return;
+      }
+      const input = document.getElementById('samplingChannelCloudUrl');
+      const rawLink = linkOverride != null ? String(linkOverride) : String((input && input.value) || '');
+      const direct = parseCloudDocLink(rawLink);
+      if (direct.error || !direct.token) {
+        setCloudImportStatus(describeCloudImportError({ code: direct.error || 'EMPTY' }), 'error');
+        if (input && (direct.error === 'EMPTY' || !direct.error)) input.focus();
+        return;
+      }
+      const auth = readFeishuAuth();
+      if (!hasUsableFeishuAuth(auth)) {
+        // 未授权或授权过期：带着这条链接跳转飞书授权页，回调换到令牌后自动继续导入
+        if (auth) clearFeishuAuth();
+        updateCloudAuthUi();
+        await startFeishuOAuth(rawLink);
+        return;
+      }
+      const sheetPicker = document.getElementById('samplingChannelCloudSheetPicker');
+      const sheetSelect = document.getElementById('samplingChannelCloudSheetSelect');
+      const selectingSheet = sheetPicker && !sheetPicker.classList.contains('hidden')
+        && cloudImportState.docToken === direct.token && sheetSelect && sheetSelect.value;
+      if (selectingSheet) {
+        const target = cloudImportState.sheets.find((sheet) => sheet && sheet.sheetId === sheetSelect.value) || null;
+        await readCloudSheet(direct.token, sheetSelect.value, target ? target.title : '');
+        return;
+      }
+
+      // 第一次点击新链接：先用 meta 取工作表列表，让用户选表
+      setCloudImportBusy(true, '读取表列表…');
+      setCloudImportStatus('正在读取工作表列表…', 'loading');
+      try {
+        const data = await callFeishuWithAuth({ action: 'meta', spreadsheetToken: direct.token });
+        const sheets = Array.isArray(data.sheets) ? data.sheets : [];
+        const visible = sheets.filter((sheet) => sheet && !sheet.hidden && sheet.sheetId);
+        cloudImportState.docToken = direct.token;
+        cloudImportState.sheetId = '';
+        cloudImportState.sheets = sheets;
+        if (!visible.length) throw Object.assign(new Error('该表格中没有可见的工作表'), { code: 'EMPTY_SPREADSHEET' });
+        const preferred = visible.find((sheet) => sheet.sheetId === direct.sheetId) || visible[0];
+        if (visible.length === 1) {
+          renderCloudSheetPicker(sheets, preferred.sheetId);
+          setCloudImportBusy(false);
+          await readCloudSheet(direct.token, preferred.sheetId, preferred.title);
+          return;
+        }
+        renderCloudSheetPicker(sheets, preferred.sheetId);
+        cloudImportState.sheetId = preferred.sheetId;
+        setCloudImportButtonLabel('读取所选工作表');
+        setCloudImportStatus('读取到 ' + visible.length + ' 个工作表，请选择后点击「读取所选工作表」', 'success');
+      } catch (error) {
+        if (!isExpectedCloudImportError(error)) console.error(error);
+        handleCloudImportFailure(error);
+      } finally {
+        setCloudImportBusy(false);
+      }
     }
 
 
@@ -11164,21 +11837,46 @@ function bindEvents() {
       });
     }
 
-    // Cloud document import wiring：入口保留，在线取数已下线，点击只给统一提示。
+    // Cloud document import wiring：飞书用户身份 OAuth 授权 + Supabase 代理取数。
     (function initCloudImport() {
       const urlInput = document.getElementById('samplingChannelCloudUrl');
       const importBtn = document.getElementById('samplingChannelCloudImportBtn');
-      if (importBtn) importBtn.addEventListener('click', () => importSamplingChannelCloudDoc());
+      const sheetPicker = document.getElementById('samplingChannelCloudSheetPicker');
+      const sheetSelect = document.getElementById('samplingChannelCloudSheetSelect');
+      const authBtn = document.getElementById('samplingChannelCloudAuthBtn');
+      const signoutBtn = document.getElementById('samplingChannelCloudSignoutBtn');
+      if (importBtn) importBtn.addEventListener('click', () => { beginCloudImport(); });
       if (urlInput) {
         urlInput.addEventListener('keydown', (event) => {
           if (event.key !== 'Enter') return;
           event.preventDefault();
-          importSamplingChannelCloudDoc();
+          beginCloudImport();
         });
+        // 输入新链接时，作废上一次读取到的工作表列表与选择
         urlInput.addEventListener('input', () => {
+          if (cloudImportState.busy) return;
+          if (sheetPicker) sheetPicker.classList.add('hidden');
+          if (sheetSelect) sheetSelect.innerHTML = '';
+          cloudImportState.docToken = '';
+          cloudImportState.sheetId = '';
+          cloudImportState.sheets = [];
+          setCloudImportButtonLabel(CLOUD_IMPORT_DEFAULT_LABEL);
           setCloudImportStatus('', '');
         });
       }
+      if (sheetSelect) {
+        sheetSelect.addEventListener('change', () => {
+          if (cloudImportState.busy) return;
+          const sheet = cloudImportState.sheets.find((item) => item && item.sheetId === sheetSelect.value);
+          cloudImportState.sheetId = sheetSelect.value;
+          if (sheet) setCloudImportStatus('已选择工作表「' + sheet.title + '」，点击「读取所选工作表」导入', '');
+        });
+      }
+      if (authBtn) authBtn.addEventListener('click', handleCloudAuthButton);
+      if (signoutBtn) signoutBtn.addEventListener('click', signOutFeishu);
+      updateCloudAuthUi();
+      loadFeishuOAuthConfig().catch(() => {});
+      handleFeishuOAuthCallback();
     })();
 
     // 通道列表预览：点优先级统计标签筛选，点「通道总数」恢复全部

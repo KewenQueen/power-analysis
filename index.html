@@ -22,7 +22,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700;800&display=swap" rel="stylesheet" />
     <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined" rel="stylesheet" />
     <script src="https://cdn.tailwindcss.com"></script>
-    <link rel="stylesheet" href="./style.css?v=20261231b" />
+    <link rel="stylesheet" href="./style.css?v=20261231c" />
     <link rel="stylesheet" href="./endurance.css?v=20261202k" />
   </head>
   <body>
@@ -397,14 +397,25 @@
               <span class="sampling-channel-badge" id="samplingChannelSectionBadge">待录入</span>
             </div>
             <div class="sampling-channel-grid">
-              <article class="sampling-channel-card">
+              <article class="sampling-channel-card sc-cloud-card">
                 <span class="sampling-channel-icon"><span class="material-symbols-outlined">cloud</span></span>
                 <div>
                   <strong>云文档导入</strong>
-                  <small>暂不支持云文档链接，请下载到本地后用本地文档的形式上传</small>
+                  <small>飞书账号授权后在线读取电子表格，可选择工作表，已有数据时选择覆盖或追加</small>
                 </div>
                 <small id="samplingChannelCloudStatus" class="sc-import-status"></small>
+                <div id="samplingChannelCloudAuth" class="sc-cloud-auth" data-state="checking">
+                  <span class="sc-cloud-auth-state"><span class="sc-cloud-auth-dot"></span><span id="samplingChannelCloudAuthStatus">正在检查飞书授权…</span></span>
+                  <span class="sc-cloud-auth-actions">
+                    <button id="samplingChannelCloudAuthBtn" type="button" class="sc-cloud-auth-btn" disabled>授权飞书账号</button>
+                    <button id="samplingChannelCloudSignoutBtn" type="button" class="sc-cloud-auth-btn is-secondary hidden">退出授权</button>
+                  </span>
+                </div>
                 <input id="samplingChannelCloudUrl" type="url" placeholder="https://xxx.larkoffice.com/sheets/..." aria-label="采样通道云文档链接" />
+                <div id="samplingChannelCloudSheetPicker" class="sc-sheet-picker hidden">
+                  <label for="samplingChannelCloudSheetSelect">选择工作表</label>
+                  <select id="samplingChannelCloudSheetSelect"></select>
+                </div>
                 <button id="samplingChannelCloudImportBtn" type="button" class="template-btn sc-cloud-import-btn"><span class="material-symbols-outlined">cloud_download</span><span class="sc-cloud-import-label">导入</span></button>
               </article>
               <article class="sampling-channel-card">
@@ -1306,7 +1317,7 @@
     <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.1/dist/chartjs-plugin-zoom.min.js"></script>
     <script src="./config.js?v=2026100124"></script>
     <script src="./supabase-auth.js?v=2026100124"></script>
-    <script src="./app.js?v=20261230f"></script>
+    <script src="./app.js?v=20261231c"></script>
     <script src="./formula.js?v=20261202k"></script>
     <script src="./endurance.js?v=20261230f"></script>
     <script>

@@ -7,7 +7,7 @@
 - **器件功耗数据库**：按一级 / 二级分类维护器件功耗数据，管理员可维护分类目录并上传 `.xlsx` / `.csv` 预览；分类结构与数据保存在浏览器 `localStorage`，不依赖 Supabase。
 - **功耗拆解分析**：统一入口，进入后以二级列表展示三个子功能——
   - 项目模板管理：模板库管理，支持在线编辑「采样通道梳理」并生成拆解模板；
-    - 采样通道梳理：本地 Excel / CSV 文档导入（自动识别表头并映射 15 个通道字段）、在线填写、通道列表预览与优先级统计（必测 / 合并 / 可选 / 不测 / 未标注）——统计标签为可点击的筛选按钮，点击后只展示对应类型的通道（保留原始行号），再次点击该标签或点「通道总数」恢复全部，筛选仅影响预览，不改变生成数据；云文档链接已停止在线取数，点「导入」统一提示「暂不支持云文档链接，请下载到本地后用本地文档的形式上传」；
+    - 采样通道梳理：本地 Excel / CSV 文档导入（自动识别表头并映射 15 个通道字段）、在线填写、通道列表预览与优先级统计（必测 / 合并 / 可选 / 不测 / 未标注）——统计标签为可点击的筛选按钮，点击后只展示对应类型的通道（保留原始行号），再次点击该标签或点「通道总数」恢复全部，筛选仅影响预览，不改变生成数据；云文档链接通过「云文档导入」以飞书用户身份授权后在线读取（支持选表与覆盖 / 追加，需先完成开放平台的用户授权配置，见下文「云文档导入（飞书电子表格）——用户身份授权」），授权未完成或服务不可用时会提示原因，可下载到本地后用本地文档导入兜底；
     - 拆解模板自动生成：基于梳理结果，在前端生成 `项目名_功耗拆解数据处理模板_日期.xlsx`（8 个 Sheet，结构对齐 `DoraG_功耗拆解数据处理模板V1.0.xlsx`），无需后端；生成时写入可重算的公式：`3_功耗采集数据表` 的 Vavg/Iavg/Pavg（按 QEPM 通道名 HLOOKUP 取实测均值）、DCDC/LDO 效率（VLOOKUP 回 `2_电源信息表`）、Total Efficiency、Power @VBATT mW、Power in Sum(mW)，`2_电源信息表` 的 SMPS 电流合计与按负载点插值的效率，`4-统计` 的模块/子模块 SUMIFS 与合计行，`5-测试原始数据` 的 AVERAGE 均值行；
     - 新建项目不保留通道缓存（v73）：确认新项目时除了项目名称带入、平台/卡位号清空，还会**清空「采样通道梳理」的通道列表**（页面表格回到空白状态，并删除 `sampling_channel_online_draft_v1` 本地草稿），不再沿用上一个项目遗留的通道数据；同时把通道区块徽标重置为「待录入」。新建项目窗口里也写明了这一点，避免误操作。
     - 保存到项目模板管理（v74）：生成结果卡片上新增「保存到项目模板管理」——点一下就把内存里的 xlsx 直接写入「项目模板管理」模板库（走与手动上传相同的 `templateApi.upload`：Supabase `templates` 表 + 本地 IndexedDB 缓存），不需要先下载再上传；保存成功后卡片显示「已保存 v1」并禁用按钮，避免重复点出重复记录；**每次保存都新增一条记录**（不覆盖历史），继续编辑后再次保存则版本号 +1。仅管理员邮箱账号可保存，非管理员按钮置灰并说明原因。拆解模板在库中带 `kind: 'disassembly'` 标记，列表与详情显示「拆解模板 · vN」而不是可"使用"的分析模板：这类模板不参与功耗分析数据解析，因此隐藏「使用此模板」与「上传替换」，只保留下载 / 重命名 / 删除。
@@ -24,7 +24,7 @@
 
     - 改名不被旧产物覆盖（v82）：项目改过名后，从旧模板 / 配置文件「继续编辑」时一律以**当前项目名**为准——项目栏标签、两个生成入口的项目名、模板库文件夹标题都保持新名字，旧记录里存的旧 `name` / `config.project` 不再回写；改名前会先给当前项目拍一次快照，避免改名把编辑上下文和通道丢掉。另外（v83）：刷新页面不再清掉独立管理员的模板库记录——`clearTransientCaches()` 之前会把 `power_analysis_local_templates_v1` 一起删掉，导致刷新后模板列表变空、IndexedDB 里的文件成了取不到记录的孤儿；现在这个 key 进保留清单，只有真正的临时缓存在刷新时清理。同一版还修了版本号撞车：从旧版本（比如 v1，而库里已有 v2）继续编辑后再保存，版本号取「当前编辑版本」与「同项目同类产物最大版本」的较大值 +1，不会再出现两条 v2。
     - 同一项目产物归入同一文件夹（v76）：项目模板管理列表把拆解模板与配置文件按所属项目聚合，一个项目显示成一个可折叠的文件夹行（项目名 + 文件数 + 各文件类型/版本摘要 + 最近更新时间），文件夹内再列出该项目的每条产物记录；保存时把项目 ID 写进模板记录（`project_id`），所以「继续编辑 → 再保存」的新版本会自动落回同一个文件夹。没有项目 ID 的历史记录按项目名归组，命名的项目与历史记录文件夹可以并存。分页单位改为「文件夹 / 平铺模板入口」，页信息仍显示文件总条数。
-    - 配置文件生成：把「采样通道梳理」的 `采样通道QC` 列（`SPM1_CH07` / `SPM2_CH42`，`采样通道NI` 列不参与）翻译成 SPMv4 采样配置 `.conf`——按 `channel = 32 × (nn % 4) + 2 × ⌊nn / 4⌋` 计算槽位（I 占 `channel`、V 占 `channel + 1`），电流通道取「采样电阻」、电压通道固定 `1000`，类别按「模块」两位编码映射为 `00_VBATT ~ 10_OTHERS`，空槽补 `disabled: 1` 占位，并在每个芯片末尾追加 `SPM_SENSE48 ~ 63` 测试通道与 3 个 marker（共 131 条 / 芯片）；数据源与上方「采样通道梳理」完全共用同一份通道数据（本地文档导入 / 在线填写），本区块不再提供独立的云文档链接输入与读取按钮，仅保留共用数据源的提示；云文档链接暂不支持在线取数（在上方「采样通道梳理 → 云文档导入」点「导入」会提示「暂不支持云文档链接，请下载到本地后用本地文档的形式上传」）；结果区给出有效通道 / 空槽 / 跳过统计、跳过原因、逐文件预览、复制、单文件下载与打包下载；**DAB 固定为全小写 `spmv4`**：输入框只读、带「固定值」标识且不参与必填校验，生成、保存与缓存恢复统一使用常量，旧缓存里的其他写法会被强制覆盖；生成前「项目名称 / 平台 Target」两项与「采集卡位号映射」必填（默认留空，仅在 placeholder 里给示例），任一为空即拦下并高亮提示，不产出文件；卡位号按通道数据里实际识别到的 SPM 芯片（SPM1 / SPM2 / SPM3…）动态渲染独立输入框，与芯片一一对应，文件名 `{项目名称}_{SPM}_{卡位号}.conf` 严格取该芯片自己的卡位号、不再自动递增；手填的值写入 localStorage（新结构 `serials` 按芯片存储），刷新后可复现；旧版本单个「起始卡位号」缓存会在首次渲染时按芯片顺序自动递增迁移，新结构一旦保存迁移即失效、新出现的芯片留空待显式填写。
+    - 配置文件生成：把「采样通道梳理」的 `采样通道QC` 列（`SPM1_CH07` / `SPM2_CH42`，`采样通道NI` 列不参与）翻译成 SPMv4 采样配置 `.conf`——按 `channel = 32 × (nn % 4) + 2 × ⌊nn / 4⌋` 计算槽位（I 占 `channel`、V 占 `channel + 1`），电流通道取「采样电阻」、电压通道固定 `1000`，类别按「模块」两位编码映射为 `00_VBATT ~ 10_OTHERS`，空槽补 `disabled: 1` 占位，并在每个芯片末尾追加 `SPM_SENSE48 ~ 63` 测试通道与 3 个 marker（共 131 条 / 芯片）；数据源与上方「采样通道梳理」完全共用同一份通道数据（本地文档导入 / 在线填写），本区块不再提供独立的云文档链接输入与读取按钮，仅保留共用数据源的提示；云文档链接通过上方「采样通道梳理 → 云文档导入」以飞书用户身份授权后在线读取（支持选表与覆盖 / 追加，见下文「云文档导入（飞书电子表格）——用户身份授权」）；结果区给出有效通道 / 空槽 / 跳过统计、跳过原因、逐文件预览、复制、单文件下载与打包下载；**DAB 固定为全小写 `spmv4`**：输入框只读、带「固定值」标识且不参与必填校验，生成、保存与缓存恢复统一使用常量，旧缓存里的其他写法会被强制覆盖；生成前「项目名称 / 平台 Target」两项与「采集卡位号映射」必填（默认留空，仅在 placeholder 里给示例），任一为空即拦下并高亮提示，不产出文件；卡位号按通道数据里实际识别到的 SPM 芯片（SPM1 / SPM2 / SPM3…）动态渲染独立输入框，与芯片一一对应，文件名 `{项目名称}_{SPM}_{卡位号}.conf` 严格取该芯片自己的卡位号、不再自动递增；手填的值写入 localStorage（新结构 `serials` 按芯片存储），刷新后可复现；旧版本单个「起始卡位号」缓存会在首次渲染时按芯片顺序自动递增迁移，新结构一旦保存迁移即失效、新出现的芯片留空待显式填写。
   - 拆解数据对比分析：导入 CSV / Excel，生成结果并完成多项目对比；
   - 拆解数据导出：选择模板、导入数据并按需导出 Excel 或云文档。
 - **续航/功耗预估**：开发中占位模块。
@@ -58,64 +58,77 @@
 3. 在 Authentication → Sign In / Providers → GitHub 中填入 GitHub OAuth App 的 Client ID / Client Secret，并启用 GitHub 登录。
 4. 在 `config.js` 的 `adminEmails` / `adminGithubLogins` 中维护管理员邮箱和 GitHub 用户名白名单，并同步修改 SQL 中的管理员策略。
 
-## 云文档导入（飞书电子表格）——已下线
+## 云文档导入（飞书电子表格）——用户身份授权（OAuth）
 
-> **当前状态：** 前端已下线云文档在线取数。点击「采样通道梳理 → 云文档导入」的「导入」按钮只会提示
-> 「暂不支持云文档链接，请下载到本地后用本地文档的形式上传」，**不会发起任何网络请求**。
-> 请用飞书「··· → 下载 → Excel」导出后，通过「本地文档导入」完成导入。
-> 下面保留原代理方案说明，仅作为历史 / 可选后端能力参考，前端已不再调用。
+「采样通道梳理 → 云文档导入」现在使用**飞书用户身份授权**读取电子表格，与「导出到云文档」`lark-sheet-export` 共用同一个飞书自建应用（`FEISHU_APP_ID` / `FEISHU_APP_SECRET`）。
 
-「云文档导入」通过 Supabase Edge Function `feishu-sheet-proxy` 代理取数：浏览器只传飞书表格链接，
-函数在服务端用飞书应用凭证换取 `tenant_access_token` 后读取表格，返回二维数组给前端复用本地导入的解析逻辑。
-前端不会也不应该保存飞书 App Secret。
+- 第一次点「导入」：页面带着当前链接跳转飞书授权页（`https://accounts.feishu.cn/open-apis/authen/v1/authorize`），用户同意后回调本页面；
+- 回调带 `code` / `state`：前端校验 state 后调用 Edge Function `feishu-sheet-proxy` 的 `exchange` 动作，由服务端用应用凭证换取 `user_access_token` / `refresh_token`（前端不保存 App Secret）；
+- 授权后点「导入」：先用 `meta` 取工作表列表（多个工作表时出现「选择工作表」下拉），再用 `read` 读取二维数组；已有通道数据时沿用「覆盖 / 追加」确认；
+- `user_access_token` 约 2 小时有效：过期前前端用 `refresh_token` 调 `refresh` 自动续期；服务端在 token 失效时也会自动刷新一次，并在响应里返回轮换后的 `tokens`（`refresh_token` 单次有效，刷新后旧值立即失效，前端会保存新值）；
+- 能读哪些表由**当前登录用户自己的文档权限**决定：你本人有权限的表格都能读，不需要把应用机器人加为协作者，也不需要改文档共享范围；
+- 令牌保存在浏览器 localStorage `power_analysis_feishu_oauth_v1`（卡片上点「退出授权」清除），`clearTransientCaches` 不会清掉它；
+- 只支持电子表格链接（`/sheets/...`、`/spreadsheets/...` 或裸 token）；知识库（`/wiki/`）与多维表格（`/base/`）不支持。
 
-### 1. 在飞书开放平台准备应用
+### 1. 飞书开放平台配置（在「导出到云文档」共用的自建应用里）
 
-1. 创建自建应用，获取 **App ID** / **App Secret**。
-2. 开通权限：`sheets:spreadsheet:readonly`（读取电子表格）、`sheets:spreadsheet`（读取工作表列表，如接口要求）。
-3. 发布应用版本，并把该应用（机器人）添加为目标文档的**协作者（可阅读）**——云文档只能读取应用被授权的文档。
+1. **凭证与基础信息**：记下 App ID / App Secret（与 `lark-sheet-export` 同一套）。
+2. **权限管理**：确认已开通以下「用户身份」权限，并随应用版本发布：
+   - `sheets:spreadsheet:readonly`（查看电子表格）——读取工作表列表与单元格值必需；
+   - `offline_access`（离线访问已授权数据）——拿到 `refresh_token`、支持自动续期必需；
+   - 可选 `contact:user.base:readonly`（获取用户基本信息）——用于在卡片上显示「已授权：姓名」，不开通也能导入。
+3. **安全设置 → 重定向 URL**：新增 `https://kewenqueen.github.io/power-analysis/`（必须与 Supabase 的 `FEISHU_OAUTH_REDIRECT_URI` 完全一致，结尾的 `/` 不能少；本地调试可另加 `http://127.0.0.1:4173/` 并在 Supabase 临时改成同一值）。
+4. **安全设置 → 刷新 user_access_token**：确认开关已开启（默认开启）。
+5. **版本管理与发布**：创建新版本并发布，使权限与重定向 URL 生效；**可用范围**需包含要使用云文档导入的账号。
+6. 应用不需要再被加为文档协作者。
 
-### 2. 配置并部署 Edge Function
+### 2. Supabase 配置与部署
 
 ```bash
 supabase login
 supabase link --project-ref osopccfscvxcukspwkzv
 
-# 注入飞书应用凭证（不要写进仓库或前端代码）
 supabase secrets set FEISHU_APP_ID=<app_id> FEISHU_APP_SECRET=<app_secret> \
+  FEISHU_OAUTH_REDIRECT_URI=https://kewenqueen.github.io/power-analysis/ \
   --project-ref osopccfscvxcukspwkzv
 
 supabase functions deploy feishu-sheet-proxy --project-ref osopccfscvxcukspwkzv
 ```
 
-可选环境变量：
+环境变量：
 
-| 变量 | 说明 |
-| --- | --- |
-| `LARK_API_BASE` | 默认 `https://open.feishu.cn/open-apis`；Lark 国际版改为 `https://open.larksuite.com/open-apis` |
-| `FEISHU_PROXY_TOKEN` | 设置后前端须在 `config.js` 的 `feishuSheetProxyToken` 填入同一口令，请求头 `x-proxy-token` 校验 |
+| 变量 | 必填 | 说明 |
+| --- | --- | --- |
+| `FEISHU_APP_ID` / `FEISHU_APP_SECRET` | 是 | 与 `lark-sheet-export` 共用的自建应用凭证 |
+| `FEISHU_OAUTH_REDIRECT_URI` | 是 | 用户授权回调地址，必须与开放平台「重定向 URL」列表中的值完全一致（例如 `https://kewenqueen.github.io/power-analysis/`） |
+| `FEISHU_OAUTH_SCOPE` | 否 | 默认 `sheets:spreadsheet:readonly offline_access`；若需显示姓名再加 `contact:user.base:readonly`（对应权限须已在开放平台开通） |
+| `FEISHU_OAUTH_AUTHORIZE_URL` | 否 | 默认 `https://accounts.feishu.cn/open-apis/authen/v1/authorize` |
+| `FEISHU_OAUTH_TOKEN_URL` | 否 | 默认 `https://accounts.feishu.cn/oauth/v3/token`；如遇异常可改为 v2 端点 `https://open.feishu.cn/open-apis/authen/v2/oauth/token` |
+| `LARK_API_BASE` | 否 | 默认 `https://open.feishu.cn/open-apis` |
+| `FEISHU_PROXY_TOKEN` | 否 | 设置后前端须在 `config.js` 的 `feishuSheetProxyToken` 填入同一口令，请求头 `x-proxy-token` 校验 |
 
-`supabase/config.toml` 中该函数已声明 `verify_jwt = false`（游客模式也能导入），因此它只提供**只读**接口，
-且读取范围受限于飞书应用的文档授权。
+`supabase/config.toml` 中该函数保持 `verify_jwt = false`（游客也能用自己的飞书账号授权导入）。函数只提供只读接口，返回内容受当前用户自己的文档权限限制。
 
 ### 3. 前端配置
 
-`config.js`：
+`config.js`（已有配置，无需改动）：
 
 ```js
 feishuSheetProxyEndpoint: 'https://<project-ref>.supabase.co/functions/v1/feishu-sheet-proxy',
 feishuSheetProxyToken: '', // 仅在 Edge Function 配置了 FEISHU_PROXY_TOKEN 时填写
 ```
 
-### 4. 使用方式与降级方案
+### 4. 使用方式
 
-粘贴形如 `https://xxx.larkoffice.com/sheets/XXXXXXXX?sheet=xxxxxx` 的电子表格链接后点「导入」：
-自动选中链接里 `sheet=` 指定的工作表（未指定时取第一个可见工作表），也可在「选择工作表」中切换后重读。
-已有数据时会询问「覆盖 / 追加」。
+1. 粘贴形如 `https://xxx.larkoffice.com/sheets/XXXXXXXX?sheet=xxxxxx` 的电子表格链接（`?sheet=` 可指定默认选中的工作表）；
+2. 未授权时点「导入」：跳转飞书授权页，同意后自动回到本页并继续导入这条链接；
+3. 出现「选择工作表」时选择要导入的工作表，点「读取所选工作表」；
+4. 已有通道数据时按弹窗选择：确定 = 覆盖，取消 = 追加；成功后状态栏显示来源工作表与条数；
+5. 卡片上的授权状态可随时「退出授权」或「重新授权」。
 
-若代理未部署或未授权（状态栏会给出具体原因），可在飞书中「··· → 下载 → Excel」导出后用「本地文档导入」完成导入。
+若代理未部署、未授权或当前账号无权访问该表格，状态栏会给出具体原因；可在飞书中「··· → 下载 → Excel」导出后用「本地文档导入」兜底。
 
-健康检查：`GET <feishuSheetProxyEndpoint>` 返回 `{ ok, configured }`，`configured=false` 表示凭证未配置。
+健康检查：`GET <feishuSheetProxyEndpoint>` 返回 `{ ok, configured, authMode: "user", oauth: { enabled, appId, authorizeUrl, redirectUri, scope } }`，`oauth.enabled=false` 表示 `FEISHU_OAUTH_REDIRECT_URI` 等尚未配置。
 
 ## 本地预览
 
